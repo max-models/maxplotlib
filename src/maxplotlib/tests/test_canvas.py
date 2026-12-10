@@ -1391,3 +1391,27 @@ def test_plotly_refuses_tikzfigure_subplots():
     diagram.add_node(0, 0, label="A")
     with pytest.raises(NotImplementedError, match="plotly backend"):
         canvas.render(backend="plotly")
+
+
+def test_unknown_backend_raises_and_writes_nothing(tmp_path):
+    """savefig, show and render reject a backend that is not in Backends."""
+    import pytest
+
+    from maxplotlib import Canvas
+
+    canvas, ax = Canvas.subplots()
+    ax.plot([0, 1], [0, 1])
+    target = tmp_path / "figure.tex"
+
+    with pytest.raises(
+        ValueError, match="'tikz'.*tikzfigure.*Did you mean 'tikzfigure'"
+    ):
+        canvas.savefig(str(target), backend="tikz")
+    assert not target.exists()
+
+    with pytest.raises(ValueError, match="Invalid backend 'nonsense'; valid backends"):
+        canvas.show(backend="nonsense")
+
+    # checked before the matplotlib-only option, which would give a wrong hint
+    with pytest.raises(ValueError, match="Invalid backend 'pltly'"):
+        canvas.render(backend="pltly", matplotlib_postprocess=lambda fig, axes: None)
