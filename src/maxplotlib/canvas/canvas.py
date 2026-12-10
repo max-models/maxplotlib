@@ -20,7 +20,7 @@ from maxplotlib.colors.colors import Color
 from maxplotlib.linestyle.linestyle import Linestyle
 from maxplotlib.subfigure.line_plot import LinePlot
 from maxplotlib.utils import xarray_support
-from maxplotlib.utils.options import Backends
+from maxplotlib.utils.options import Backends, check_backend
 
 
 @dataclass(frozen=True)
@@ -2124,6 +2124,7 @@ class Canvas:
         call any Matplotlib API, including APIs not wrapped by maxplotlib.
         Both options are only valid with the Matplotlib backend.
         """
+        check_backend(backend)
         resolved_usetex = self._usetex if usetex is None else usetex
 
         if verbose:
@@ -2160,8 +2161,6 @@ class Canvas:
             )
         elif backend == "tikzfigure":
             return self.plot_tikzfigure(savefig=savefig, layers=layers, verbose=verbose)
-        else:
-            raise ValueError(f"Invalid backend: {backend}")
 
     def _web_aspect(self) -> float | None:
         """Width over height of the canvas, when its size says so."""
@@ -2218,6 +2217,7 @@ class Canvas:
         plotly.js from a CDN, producing a much smaller file that requires
         network access to render.
         """
+        check_backend(backend)
         filename_no_extension, extension = os.path.splitext(filename)
         if backend == "matplotlib":
             if layer_by_layer:
@@ -2457,6 +2457,7 @@ class Canvas:
             ``canvas.show()`` calls in a loop display one figure at a time
             instead of every window appearing together.
         """
+        check_backend(backend)
         if verbose:
             print(f"Showing canvas using backend: {backend}")
         if backend != "matplotlib" and (
@@ -2517,8 +2518,6 @@ class Canvas:
             # it from a notebook cell would therefore print the source after
             # TikzFigure has already displayed the rendered image.
             return None if _running_in_jupyter() else fig
-        else:
-            raise ValueError("Invalid backend")
 
     def _plot_matplotlib(
         self,
