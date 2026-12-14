@@ -21,7 +21,7 @@ change them there, and update the version in `docs/package.json` and
 ## Requirements
 
 - Node 22 or newer.
-- The package installed with the `docs` extra: `pip install -e ".[docs]"`.
+- The package installed with the `docs` extra: `uv sync --extra docs`.
 - LaTeX with PGF/TikZ and pgfplots (`pdflatex`): the TikZ tutorials compile their figures.
 
 ## Commands

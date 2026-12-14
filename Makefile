@@ -10,7 +10,7 @@ help:  ## list the targets
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-16s %s\n", $$1, $$2}'
 
 docs-install:  ## Python docs extra and the npm packages
-	$(PYTHON) -m pip install -e ".[docs]"
+	uv sync --extra docs
 	cd docs && npm ci
 
 docs-notebooks:  ## execute the changed tutorials and convert all of them (FORCE=1 reruns all)
