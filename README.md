@@ -13,7 +13,7 @@ for LaTeX.
 ## Install
 
 ``` bash
-pip install maxplotlibx
+uv add maxplotlibx
 ```
 
 ## Showcase
@@ -364,7 +364,7 @@ canvas.show()
 ### xarray data
 
 Plot labelled [xarray](https://docs.xarray.dev) data directly
-(`pip install maxplotlibx[xarray]`). Axes come from the coordinates,
+(`uv add maxplotlibx[xarray]`). Axes come from the coordinates,
 labels from the `long_name` and `units` attributes, and titles from the
 coordinates you selected. `import maxplotlib.xarray` adds a `.maxplot`
 accessor that mirrors xarray’s own `.plot` API and returns an ordinary

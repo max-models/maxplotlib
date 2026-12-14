@@ -13,17 +13,15 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
-    # strategy:
-    #   matrix:
-    #     python-version: ['3.12']
     steps:
       - name: Check out the code
-        uses: actions/checkout@v3
+        uses: actions/checkout@v7
 
-      # - name: Set up Python
-      #   uses: actions/setup-python@v4
-      #   with:
-      #     python-version: ${{ matrix.python-version }}
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.12"
+          enable-cache: true
 
       - name: Install LaTeX
         run: |
@@ -34,18 +32,14 @@ jobs:
             texlive-fonts-recommended lmodern
 
       - name: Install python dependencies
-        run: |
-          python -m pip install --upgrade pip
-          # tikzfigure 0.4.0 is not on PyPI yet: install it from GitHub (drop once released)
-          pip install "tikzfigure[vis] @ git+https://github.com/max-models/tikzfigure@c290f43ac1deb4a4ed3b5b40919f10d3a6b53e8b"
-          pip install ".[dev]"
+        run: uv sync --extra dev
 
       - name: Run tests
         run: |
-          coverage run -m pytest .
-          coverage report --sort=cover
+          uv run coverage run -m pytest .
+          uv run coverage report --sort=cover
 
       - name: Test tutorials
         run: |
-          jupyter nbconvert --to notebook --execute tutorials/*.ipynb \
+          uv run jupyter nbconvert --to notebook --execute tutorials/*.ipynb \
             --output-dir=/tmp --ExecutePreprocessor.timeout=300

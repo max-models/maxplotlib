@@ -15,7 +15,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout the code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Download and run cloc
         run: |
@@ -28,56 +28,48 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout the code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
-      - name: Setup Python
-        uses: actions/setup-python@v5
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v7
         with:
           python-version: "3.11"
 
       - name: Static analysis with prospector
         continue-on-error: true
-        run: |
-          pip install prospector
-          prospector src/
+        run: uvx prospector src/
 
   ruff:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout the code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
-      - name: Setup Python
-        uses: actions/setup-python@v5
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v7
         with:
           python-version: "3.11"
 
       - name: Linting with ruff (including import sorting)
-        run: |
-          pip install ruff
-          ruff check .
+        run: uvx ruff check .
 
       - name: Code formatting with ruff
-        run: ruff format --check .
+        run: uvx ruff format --check .
 
       - name: Check statement order
-        run: |
-          pip install ssort
-          ssort --check --diff .
+        run: uvx ssort --check --diff .
 
   pylint:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout the code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
-      - name: Setup Python
-        uses: actions/setup-python@v5
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v7
         with:
           python-version: "3.11"
 
       - name: Lint with pylint
         continue-on-error: true
-        run: |
-          pip install pylint
-          pylint src/
+        run: uvx pylint src/

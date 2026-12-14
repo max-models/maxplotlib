@@ -6,13 +6,13 @@ description: Install maxplotlib from PyPI, with the optional xarray support and 
 maxplotlib is on PyPI as `maxplotlibx` (the import name is `maxplotlib`):
 
 ```sh
-pip install maxplotlibx
+uv add maxplotlibx
 ```
 
 With the [xarray](https://docs.xarray.dev) accessor (`import maxplotlib.xarray`):
 
 ```sh
-pip install "maxplotlibx[xarray]"
+uv add "maxplotlibx[xarray]"
 ```
 
 Then, in Python:
@@ -34,5 +34,5 @@ also need a LaTeX distribution with `pdflatex` and PGF/TikZ with pgfplots, for e
 ```sh
 git clone https://github.com/max-models/maxplotlib
 cd maxplotlib
-pip install -e ".[dev]"
+uv sync --extra dev
 ```
