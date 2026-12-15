@@ -3,7 +3,7 @@ title: Web figures
 description: Save a canvas as theme-neutral Plotly JSON and embed it, interactive and in the site's colours, on a page of a max-models docs site.
 ---
 
-import PlotlyFigure from '@max-models/starlight-theme/components/PlotlyFigure.astro';
+import PlotlyFigure from '@max-models/maxpages/components/PlotlyFigure.astro';
 
 A web figure is a Plotly figure saved as JSON, without plotly.js and without anything that
 fixes its look to one page. A page of a max-models docs site embeds it with the theme's
@@ -136,7 +136,7 @@ Any Plotly figure, from maxplotlib or not, is written the same way with
 In an MDX page, with the file under `docs/public/`:
 
 ```mdx
-import PlotlyFigure from '@max-models/starlight-theme/components/PlotlyFigure.astro';
+import PlotlyFigure from '@max-models/maxpages/components/PlotlyFigure.astro';
 
 <PlotlyFigure src="/figures/waves.plotly.json" />
 ```
