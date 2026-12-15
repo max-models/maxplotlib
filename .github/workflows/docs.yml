@@ -2,7 +2,7 @@ name: Docs
 
 # The Astro + Starlight site in docs/: hand-written pages, the executed tutorials and the API
 # reference. Built on every push and pull request with the shared workflow of
-# max-models/starlight-theme; deployed to GitHub Pages from devel.
+# max-models/maxpages; deployed to GitHub Pages from devel.
 # The TikZ tutorials compile their figures with pdflatex and pgfplots, hence the LaTeX packages.
 
 on:
@@ -23,7 +23,7 @@ concurrency:
 
 jobs:
   docs:
-    uses: max-models/starlight-theme/.github/workflows/docs.yml@v0
+    uses: max-models/maxpages/.github/workflows/docs.yml@v0
     with:
       apt-packages: "texlive-latex-base texlive-latex-extra texlive-pictures texlive-fonts-recommended lmodern"
       # the example web figures of guides/web-figures, from scripts/web_figure_examples.py
