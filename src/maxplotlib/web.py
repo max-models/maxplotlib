@@ -3,7 +3,7 @@
 A web figure is a Plotly figure saved as JSON (``data``, ``layout``, ``frames``) without
 plotly.js and without anything that fixes its look to one page: no template, no fixed width or
 height, transparent backgrounds. The ``PlotlyFigure`` component of the max-models docs theme
-(starlight-theme) embeds it on a page, loads plotly.js only when the figure scrolls into view,
+(maxpages) embeds it on a page, loads plotly.js only when the figure scrolls into view,
 and gives it the site's colours in light and dark mode:
 
 - text, grid lines and backgrounds from the theme;
