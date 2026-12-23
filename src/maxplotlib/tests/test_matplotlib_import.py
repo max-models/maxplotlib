@@ -356,7 +356,7 @@ def test_imported_colorbar_keeps_its_limits(orientation, inverted):
     mesh = ax.pcolormesh([[-1.49, 0.0], [0.5, 1.49]])
     bar = fig.colorbar(mesh, orientation=orientation)
     if inverted:
-        bar.long_axis.set_inverted(True)
+        (bar.ax.yaxis if orientation == "vertical" else bar.ax.xaxis).set_inverted(True)
     limits = (bar.ax.get_ylim if orientation == "vertical" else bar.ax.get_xlim)()
     assert max(bar.get_ticks()) > max(limits)
 
