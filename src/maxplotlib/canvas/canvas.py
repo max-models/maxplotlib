@@ -2722,6 +2722,9 @@ class Canvas:
                 colorbar.formatter = specification["formatter"].clone(cax)
                 colorbar.update_ticks()
                 apply_axis_state(cax, specification["state"])
+                # a tick outside the bar, which the locators give, has widened it
+                vertical = colorbar.orientation == "vertical"
+                (cax.set_ylim if vertical else cax.set_xlim)(specification["limits"])
             for snapshot in self._import_figure_artists:
                 artist = snapshot.clone(fig=fig)
                 fig.add_artist(artist)

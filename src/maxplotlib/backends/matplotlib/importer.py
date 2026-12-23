@@ -738,6 +738,7 @@ def _capture_colorbar(colorbar, target):
         label=axis.label.get_text(),
         label_style=_text_style(axis.label),
         ticks=copy.deepcopy(colorbar.get_ticks()),
+        limits=axis.get_view_interval().tolist(),
         formatter=ReboundSnapshot(colorbar.formatter, colorbar.ax),
         state=capture_axis_state(colorbar.ax),
     )
