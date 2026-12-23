@@ -2,6 +2,7 @@
 
 import re
 
+import matplotlib.pyplot as plt
 import numpy as np
 import pytest
 
@@ -76,8 +77,14 @@ def test_tikzfigure_draws_each_figure_in_its_subplot(grid, tmp_path):
     assert corners == [(x, y) for y in bottoms for x in lefts]
 
 
-def make_layered_canvas():
-    canvas = Canvas(ncols=2, width="12cm", ratio=0.4)
+@pytest.fixture(autouse=True)
+def close_figures():
+    yield
+    plt.close("all")
+
+
+def make_layered_canvas(ratio=0.4):
+    canvas = Canvas(ncols=2, width="12cm", ratio=ratio)
     for col in (0, 1):
         diagram = canvas.add_tikzfigure(col=col)
         a = diagram.add_node(0, 0, label="a", content="A", layer=0)
@@ -91,27 +98,47 @@ def test_layers_of_a_diagram():
     assert set(make_layered_canvas().layers) == {0, 1, "notes"}
 
 
+@pytest.mark.parametrize("ratio", [0.2, 0.4, 1.5])
 @pytest.mark.parametrize(
     "layers, texts, lines",
     [([0], ["A", "B"], 0), ([1], [], 1), (["notes", 1], ["C"], 1), ([7], [], 0)],
 )
-def test_matplotlib_draws_the_chosen_layers_of_a_diagram(layers, texts, lines):
-    _, every = make_layered_canvas().render()
-    _, axes = make_layered_canvas().render(layers=layers)
+def test_matplotlib_draws_the_chosen_layers_of_a_diagram(layers, texts, lines, ratio):
+    whole, every = make_layered_canvas(ratio).render()
+    fig, axes = make_layered_canvas(ratio).render(layers=layers)
+    # Matplotlib adapts the limits to the aspect only when it draws.
+    whole.canvas.draw()
+    fig.canvas.draw()
     for ax, full in zip(np.ravel(axes), np.ravel(every)):
         assert [text.get_text() for text in ax.texts] == texts
+        assert len(ax.patches) == len(texts)
         assert len(ax.lines) == lines
-        # The diagram does not move from one layer to the next.
-        assert ax.get_xlim() == full.get_xlim()
-        assert ax.get_ylim() == full.get_ylim()
+        assert not ax.axison
+        # The diagram does not move, and all of it fits.
+        corners = [(-0.5, -0.5), (5.5, 2.5)]
+        pixels = ax.transData.transform(corners)
+        np.testing.assert_allclose(pixels, full.transData.transform(corners))
+        assert ax.bbox.contains(*pixels[0]) and ax.bbox.contains(*pixels[1])
 
 
-@pytest.mark.parametrize(
-    "backend, suffix", [("matplotlib", "png"), ("tikzfigure", "tikz")]
-)
-def test_diagram_without_nodes_is_an_empty_panel(backend, suffix, tmp_path):
+def make_canvas_with_an_empty_diagram():
     canvas = Canvas(ncols=2)
     canvas.add_tikzfigure(col=0)
     canvas.add_tikzfigure(col=1).add_node(0, 0, content="A")
-    canvas.savefig(tmp_path / f"figure.{suffix}", backend=backend)
-    assert (tmp_path / f"figure.{suffix}").stat().st_size > 0
+    return canvas
+
+
+def test_matplotlib_draws_nothing_for_a_diagram_without_nodes(tmp_path):
+    make_canvas_with_an_empty_diagram().savefig(tmp_path / "figure.png")
+    _, axes = make_canvas_with_an_empty_diagram().render()
+    empty, _ = np.ravel(axes)
+    assert not empty.axison
+    assert not empty.lines and not empty.patches and not empty.texts
+
+
+def test_tikzfigure_draws_nothing_for_a_diagram_without_nodes(tmp_path):
+    path = tmp_path / "figure.tikz"
+    make_canvas_with_an_empty_diagram().savefig(path, backend="tikzfigure")
+    empty, _ = path.read_text().split(r"\begin{axis}")[1:]
+    assert "hide axis" in empty
+    assert r"\addplot" not in empty and r"\node" not in empty

@@ -297,6 +297,10 @@ def plot_matplotlib(tikzfigure: TikzFigure, ax, layers=None):
     ax.set_xlim(min(all_x) - padding, max(all_x) + padding)
     ax.set_ylim(min(all_y) - padding, max(all_y) + padding)
     ax.set_aspect("equal", adjustable="datalim")
+    # Matplotlib adapts the limits to the aspect when it draws, from the extent of the
+    # data: that of the whole diagram, whichever layers are drawn.
+    (x_min, x_max), (y_min, y_max) = ax.get_xlim(), ax.get_ylim()
+    ax.dataLim.set_points(np.array([[x_min, y_min], [x_max, y_max]]))
 
 
 class Canvas:
