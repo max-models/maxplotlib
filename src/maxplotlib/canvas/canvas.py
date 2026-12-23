@@ -1,7 +1,9 @@
 import os
 import re
 import warnings
+from contextlib import contextmanager
 from dataclasses import dataclass
+from numbers import Real
 from typing import Mapping
 
 import matplotlib.patches as patches
@@ -694,6 +696,7 @@ class Canvas:
 
     @property
     def layers(self):
+        """The layers of all subplots: numbers by their value, then names as added."""
         layers = []
         for (row, col), subplot in self._subplot_dict.items():
             if isinstance(subplot, TikzFigure):
@@ -706,7 +709,9 @@ class Canvas:
             twin_subplot = self._twiny_subplots.get((row, col))
             if twin_subplot is not None:
                 layers.extend(twin_subplot.layers)
-        return list(set(layers))
+        layers = list(dict.fromkeys(layers))
+        numbers = [layer for layer in layers if isinstance(layer, Real)]
+        return sorted(numbers) + [layer for layer in layers if layer not in numbers]
 
     def generate_new_rowcol(self, row, col):
         if row is None:
@@ -2214,6 +2219,52 @@ class Canvas:
         """The canvas style of the last Matplotlib drawing, as an ``rc_context``."""
         return plt.rc_context(getattr(self, "_matplotlib_rc", None) or {})
 
+    @contextmanager
+    def _keep_matplotlib_figure(self):
+        """Forget what is drawn with Matplotlib inside, and keep the figure before."""
+        names = (
+            "_plotted",
+            "_matplotlib_fig",
+            "_matplotlib_axes",
+            "_matplotlib_twin_axes",
+            "_matplotlib_twiny_axes",
+            "_matplotlib_rc",
+        )
+        state = {name: getattr(self, name) for name in names if hasattr(self, name)}
+        try:
+            yield
+        finally:
+            for name in names:
+                if name in state:
+                    setattr(self, name, state[name])
+                elif hasattr(self, name):
+                    delattr(self, name)
+
+    def _save(self, filename, layers, backend, include_plotlyjs) -> None:
+        """Save one file, with all layers if ``layers`` is ``None``."""
+        if backend != "matplotlib":
+            fig = self._render(backend=backend, layers=layers)
+            if backend == "plotly":
+                self._save_plotly(fig, filename, include_plotlyjs=include_plotlyjs)
+            else:
+                fig.savefig(filename)
+            return
+        savefig_kwargs = {"dpi": self.dpi} if self.dpi is not None else {}
+        if layers is None:
+            if not self._plotted:
+                self._render(backend="matplotlib", savefig=True)
+            with self._matplotlib_style():
+                self._matplotlib_fig.savefig(filename, **savefig_kwargs)
+            return
+        # the figure that was rendered before has other layers
+        with self._keep_matplotlib_figure(), plt.ioff():
+            fig, _ = self._render(backend="matplotlib", savefig=True, layers=layers)
+            try:
+                with self._matplotlib_style():
+                    fig.savefig(filename, **savefig_kwargs)
+            finally:
+                plt.close(fig)
+
     def savefig(
         self,
         filename,
@@ -2225,6 +2276,13 @@ class Canvas:
     ):
         """Render and save the canvas.
 
+        ``layers`` draws only these layers and adds them to the file name:
+        ``savefig("a.png", layers=[0, 2])`` writes ``a_[0, 2].png``.
+        ``layer_by_layer`` writes one file per layer, each with the layers up to
+        it: ``a_[0].png``, ``a_[0, 1].png``, and so on, in the order of
+        :attr:`layers`. A Matplotlib figure that was rendered before is saved as it
+        is, with the changes made to it, unless layers are chosen.
+
         ``include_plotlyjs`` only applies to the Plotly backend when saving
         to an ``.html``/``.htm`` file (see ``fig.write_html`` in the Plotly
         docs). It defaults to ``True``, which bundles plotly.js into the
@@ -2233,111 +2291,22 @@ class Canvas:
         network access to render.
         """
         check_backend(backend)
-        filename_no_extension, extension = os.path.splitext(filename)
-        if backend == "matplotlib":
-            if layer_by_layer:
-                layers = []
-                for layer in self.layers:
-                    layers.append(layer)
-                    fig, axs = self._render(
-                        show=False,
-                        backend="matplotlib",
-                        savefig=True,
-                        layers=layers,
-                    )
-                    _fn = f"{filename_no_extension}_{layers}.{extension}"
-                    savefig_kwargs = {"dpi": self.dpi} if self.dpi is not None else {}
-                    with self._matplotlib_style():
-                        fig.savefig(_fn, **savefig_kwargs)
-                    print(f"Saved {_fn}")
-            else:
-                if layers is None:
-                    layers = self.layers
-                    full_filepath = filename
-                else:
-                    full_filepath = f"{filename_no_extension}_{layers}.{extension}"
-
-                if self._plotted:
-                    savefig_kwargs = {"dpi": self.dpi} if self.dpi is not None else {}
-                    with self._matplotlib_style():
-                        self._matplotlib_fig.savefig(full_filepath, **savefig_kwargs)
-                else:
-                    fig, axs = self._render(
-                        backend="matplotlib",
-                        savefig=True,
-                        layers=layers,
-                    )
-                    savefig_kwargs = {"dpi": self.dpi} if self.dpi is not None else {}
-                    with self._matplotlib_style():
-                        fig.savefig(full_filepath, **savefig_kwargs)
-                if verbose:
-                    print(f"Saved {full_filepath}")
-        elif backend == "plotext":
-            if layer_by_layer:
-                layers = []
-                for layer in self.layers:
-                    layers.append(layer)
-                    figure = self._render(
-                        backend="plotext",
-                        savefig=False,
-                        layers=layers,
-                    )
-                    _fn = f"{filename_no_extension}_{layers}.{extension}"
-                    figure.savefig(_fn)
-                    print(f"Saved {_fn}")
-            else:
-                if layers is None:
-                    layers = self.layers
-                    full_filepath = filename
-                else:
-                    full_filepath = f"{filename_no_extension}_{layers}.{extension}"
-                figure = self._render(
-                    backend="plotext",
-                    savefig=False,
-                    layers=layers,
-                )
-                figure.savefig(full_filepath)
-                if verbose:
-                    print(f"Saved {full_filepath}")
-        elif backend == "plotly":
-            if layer_by_layer:
-                layers = []
-                for layer in self.layers:
-                    layers.append(layer)
-                    full_filepath = f"{filename_no_extension}_{layers}{extension}"
-                    fig = self._render(
-                        backend="plotly",
-                        savefig=False,
-                        layers=layers,
-                    )
-                    self._save_plotly(
-                        fig, full_filepath, include_plotlyjs=include_plotlyjs
-                    )
-                    if verbose:
-                        print(f"Saved {full_filepath}")
-            else:
-                if layers is None:
-                    layers = self.layers
-                    full_filepath = filename
-                else:
-                    full_filepath = f"{filename_no_extension}_{layers}{extension}"
-                fig = self._render(
-                    backend="plotly",
-                    savefig=False,
-                    layers=layers,
-                )
-                self._save_plotly(fig, full_filepath, include_plotlyjs=include_plotlyjs)
-                if verbose:
-                    print(f"Saved {full_filepath}")
-        elif backend == "tikzfigure":
-            if layers is not None:
-                raise NotImplementedError(
-                    "Layer-by-layer rendering is not supported for tikzfigure backend"
-                )
-            fig = self._render(backend="tikzfigure", savefig=False)
-            fig.savefig(filename)
+        if layer_by_layer:
+            chosen = [x for x in self.layers if layers is None or x in layers]
+            steps = [chosen[: end + 1] for end in range(len(chosen))]
+        elif layers is not None:
+            steps = [list(layers)]
+        else:
+            self._save(filename, None, backend, include_plotlyjs)
             if verbose:
                 print(f"Saved {filename}")
+            return
+        stem, extension = os.path.splitext(filename)
+        for step in steps:
+            step_filename = f"{stem}_{step}{extension}"
+            self._save(step_filename, step, backend, include_plotlyjs)
+            if verbose:
+                print(f"Saved {step_filename}")
 
     def plot(self, *args, backend=None, **kwargs):
         """Add a line, or render when called with backend options.
@@ -2869,18 +2838,7 @@ class Canvas:
             print("Drawing the canvas with Matplotlib for the tikzfigure backend")
         # drawing with Matplotlib changes the global style and this canvas's
         # record of its Matplotlib figure; neither is meant to change here
-        state = {
-            name: getattr(self, name)
-            for name in (
-                "_plotted",
-                "_matplotlib_fig",
-                "_matplotlib_axes",
-                "_matplotlib_twin_axes",
-                "_matplotlib_twiny_axes",
-            )
-            if hasattr(self, name)
-        }
-        with plt.rc_context(), plt.ioff():
+        with self._keep_matplotlib_figure(), plt.rc_context(), plt.ioff():
             fig, _ = self.plot_matplotlib(savefig=False, layers=layers, verbose=verbose)
             try:
                 tikz = figure_to_tikz(
@@ -2893,17 +2851,6 @@ class Canvas:
                 )
             finally:
                 plt.close(fig)
-                for name in (
-                    "_plotted",
-                    "_matplotlib_fig",
-                    "_matplotlib_axes",
-                    "_matplotlib_twin_axes",
-                    "_matplotlib_twiny_axes",
-                ):
-                    if name in state:
-                        setattr(self, name, state[name])
-                    elif hasattr(self, name):
-                        delattr(self, name)
         if verbose:
             print(f"Converted {len(tikz.axes)} axes")
         return tikz

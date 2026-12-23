@@ -1612,7 +1612,7 @@ class LinePlot:
             apply_axis_state(ax, self._import_axis_state, units=False)
         contour_sets = []
         for layer_name, layer_lines in self.layered_line_data.items():
-            if layers and layer_name not in layers:
+            if layers is not None and layer_name not in layers:
                 continue
             for line in layer_lines:
                 artists_before = (
@@ -2242,7 +2242,7 @@ class LinePlot:
     def _iter_layer_lines(self, layers=None):
         for layer_name in sorted(self.layered_line_data):
             layer_lines = self.layered_line_data[layer_name]
-            if layers and layer_name not in layers:
+            if layers is not None and layer_name not in layers:
                 continue
             for line in layer_lines:
                 yield line
