@@ -2054,11 +2054,7 @@ class Canvas:
         )
         self._subplot_matrix[row][col] = tikz_figure
 
-        # Store the LinePlot instance by its position for easy access
-        if label is None:
-            self._subplots[(row, col)] = tikz_figure
-        else:
-            self._subplots[label] = tikz_figure
+        self._subplots[(row, col)] = tikz_figure
         return tikz_figure
 
     def add_subplot(
@@ -2090,7 +2086,7 @@ class Canvas:
         **kwargs: Arbitrary keyword arguments.
             - col (int): Column index for the subplot.
             - row (int): Row index for the subplot.
-            - label (str): Label to identify the subplot.
+            - label (str): A name for the reader of the code; it changes nothing.
         """
 
         row, col = self.generate_new_rowcol(row, col)
@@ -2113,11 +2109,7 @@ class Canvas:
         )
         self._subplot_matrix[row][col] = line_plot
 
-        # Store the LinePlot instance by its position for easy access
-        if label is None:
-            self._subplots[(row, col)] = line_plot
-        else:
-            self._subplots[label] = line_plot
+        self._subplots[(row, col)] = line_plot
         return line_plot
 
     def _render(
