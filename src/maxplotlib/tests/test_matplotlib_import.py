@@ -346,3 +346,21 @@ def test_empty_duplicate_and_mixed_figures():
         Canvas.from_matplotlib([ax, ax])
     with pytest.raises(ValueError, match="same Figure"):
         Canvas.from_matplotlib([ax, other])
+
+
+@pytest.mark.parametrize("inverted", [False, True])
+@pytest.mark.parametrize("orientation", ["vertical", "horizontal"])
+def test_imported_colorbar_keeps_its_limits(orientation, inverted):
+    # the automatic ticks of this range reach beyond it, to -1.5 and 1.5
+    fig, ax = plt.subplots()
+    mesh = ax.pcolormesh([[-1.49, 0.0], [0.5, 1.49]])
+    bar = fig.colorbar(mesh, orientation=orientation)
+    if inverted:
+        (bar.ax.yaxis if orientation == "vertical" else bar.ax.xaxis).set_inverted(True)
+    limits = (bar.ax.get_ylim if orientation == "vertical" else bar.ax.get_xlim)()
+    assert max(bar.get_ticks()) > max(limits)
+
+    canvas = Canvas.from_matplotlib(fig, strict=True)
+    cax = canvas.render(backend="matplotlib")[0].axes[1]
+    new = (cax.get_ylim if orientation == "vertical" else cax.get_xlim)()
+    assert new == pytest.approx(limits)
