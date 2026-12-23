@@ -159,15 +159,20 @@ def _apply_matplotlib_customizations(fig, axes, customizations) -> None:
 
 def plot_matplotlib(tikzfigure: TikzFigure, ax, layers=None):
     """
-    Plot all nodes and paths on the provided axis using Matplotlib.
+    Plot the nodes and paths on the provided axis using Matplotlib.
 
     Parameters:
     - ax (matplotlib.axes.Axes): Axis on which to plot the figure.
+    - layers (list): Draw only these layers. The axis limits are those of all.
     """
 
-    # TODO: Specify which layers to retreive nodes from with layers=layers
-    nodes = tikzfigure.layers.get_nodes()
-    paths = tikzfigure.layers.get_paths()
+    drawn = [
+        layer
+        for label, layer in tikzfigure.layers.layers.items()
+        if layers is None or label in layers
+    ]
+    nodes = [node for layer in drawn for node in layer.get_nodes()]
+    paths = [path for layer in drawn for path in layer.get_paths()]
 
     for path in paths:
         x_coords = [node.x for node in path.nodes]
@@ -283,8 +288,11 @@ def plot_matplotlib(tikzfigure: TikzFigure, ax, layers=None):
     ax.axis("off")
 
     # Adjust plot limits
-    all_x = [node.x for node in nodes]
-    all_y = [node.y for node in nodes]
+    all_nodes = tikzfigure.layers.get_nodes()
+    if not all_nodes:
+        return
+    all_x = [node.x for node in all_nodes]
+    all_y = [node.y for node in all_nodes]
     padding = 1  # Adjust padding as needed
     ax.set_xlim(min(all_x) - padding, max(all_x) + padding)
     ax.set_ylim(min(all_y) - padding, max(all_y) + padding)
@@ -684,7 +692,10 @@ class Canvas:
     def layers(self):
         layers = []
         for (row, col), subplot in self._subplot_dict.items():
-            layers.extend(subplot.layers)
+            if isinstance(subplot, TikzFigure):
+                layers.extend(subplot.layers.layers)
+            else:
+                layers.extend(subplot.layers)
             twin_subplot = self._twinx_subplots.get((row, col))
             if twin_subplot is not None:
                 layers.extend(twin_subplot.layers)
