@@ -11,7 +11,7 @@ COLORS = frozenset("bgrcmykw")
 #: Line styles of a format string, the two-character ones first.
 LINESTYLES = ("--", "-.", "-", ":")
 
-#: Short keyword names of a line and the ones the backends read.
+#: Short keyword names of a style and the ones the backends read.
 LINE_ALIASES = {
     "c": "color",
     "ls": "linestyle",
@@ -20,6 +20,10 @@ LINE_ALIASES = {
     "mec": "markeredgecolor",
     "mew": "markeredgewidth",
     "mfc": "markerfacecolor",
+    "ec": "edgecolor",
+    "fc": "facecolor",
+    # TikZ's spelling, accepted by every backend
+    "line_width": "linewidth",
 }
 
 _CYCLE_COLOR = re.compile(r"C\d+")
@@ -75,18 +79,18 @@ def parse_plot_format(fmt: str) -> dict:
     return parts
 
 
-def canonical_line_kwargs(kwargs: dict) -> dict:
+def canonical_line_kwargs(kwargs: dict, keep: tuple = ()) -> dict:
     """Return ``kwargs`` with Matplotlib's short names spelled out.
 
-    ``ls``, ``lw``, ``ms``, ``c``, ``mec``, ``mew`` and ``mfc`` become
-    ``linestyle``, ``linewidth``, ``markersize``, ``color``, ``markeredgecolor``,
-    ``markeredgewidth`` and ``markerfacecolor``, which is what every backend
-    reads. Giving a short name together with its long one is an error, as in
-    Matplotlib.
+    ``ls``, ``lw``, ``ms``, ``c``, ``mec``, ``mew``, ``mfc``, ``ec`` and ``fc``
+    become ``linestyle``, ``linewidth``, ``markersize``, ``color``,
+    ``markeredgecolor``, ``markeredgewidth``, ``markerfacecolor``, ``edgecolor``
+    and ``facecolor``, which is what every backend reads. Names in ``keep`` stay.
+    Giving a short name together with its long one is an error, as in Matplotlib.
     """
     out = {}
     for key, value in kwargs.items():
-        name = LINE_ALIASES.get(key, key)
+        name = key if key in keep else LINE_ALIASES.get(key, key)
         if name in out or (name != key and name in kwargs):
             raise TypeError(f"Got both {name!r} and {key!r}, which are aliases")
         out[name] = value
