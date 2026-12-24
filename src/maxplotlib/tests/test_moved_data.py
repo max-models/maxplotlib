@@ -259,7 +259,9 @@ def _places(fig):
                 pass
             elif trace.type == "scatter" and trace.stackgroup:
                 y = stacks[trace.stackgroup] = stacks.get(trace.stackgroup, 0) + y
-                if trace.line.width == 0:  # not seen: the others stand on it
+                if (
+                    trace.fillcolor == "rgba(0,0,0,0)"
+                ):  # not seen: the others stand on it
                     continue
             elif trace.type == "violin":
                 half = np.array([[-0.5], [0.5]]) * trace.width

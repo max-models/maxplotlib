@@ -651,7 +651,7 @@ def test_plotly_stackplot_honors_colors():
     )
 
     fig = canvas.render(backend="plotly")
-    assert [trace.line.color for trace in fig.data] == ["green", "orange"]
+    assert [trace.fillcolor for trace in fig.data] == ["green", "orange"]
 
 
 def test_plotly_text_honors_alignment_and_font_weight():
