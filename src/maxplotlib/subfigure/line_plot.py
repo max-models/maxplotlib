@@ -7,8 +7,10 @@ import numpy as np
 import plotly.graph_objects as go
 from matplotlib.cbook import boxplot_stats
 from matplotlib.colors import is_color_like
+from matplotlib.figure import Figure
 from matplotlib.transforms import Affine2D
 
+from maxplotlib.subfigure.histogram import Histogram, hist_data
 from maxplotlib.subfigure.moved_data import (
     Move,
     box_positions,
@@ -22,6 +24,7 @@ from maxplotlib.subfigure.plotly_styles import (
     arrow_style,
     bar_style,
     closed,
+    dataset_style,
     font_style,
     is_one_color,
     is_one_linestyle,
@@ -669,10 +672,15 @@ class LinePlot:
         )
 
     def hist(self, x, bins=10, layer=0, **kwargs):
-        """Add a histogram."""
+        """Add a histogram; ``log=True`` sets the scale of the axis with the counts."""
+        if kwargs.pop("log", False):
+            if is_horizontal(kwargs):
+                self.set_xscale("log")
+            else:
+                self.set_yscale("log")
         self._add(
             {
-                "x": np.array(x),
+                "x": hist_data(x),
                 "bins": bins,
                 "layer": layer,
                 "plot_type": "hist",
@@ -2415,6 +2423,95 @@ class LinePlot:
         lowest = seen.min() / 10 if seen.size else 1
         return np.where(base > 0, base, lowest)[()]
 
+    def _plotly_histogram(self, histogram, kwargs):
+        """The traces of ``hist``, one per dataset."""
+        horizontal = histogram.is_horizontal
+        value_axis, count_axis = ("y", "x") if horizontal else ("x", "y")
+        ticks = self._plotly_box_ticks[value_axis]
+        ticks.extend(tick for tick in histogram.names() if tick not in ticks)
+        labels = kwargs.get("label")
+        labels = [] if labels is None else np.atleast_1d(np.asarray(labels, str))
+
+        def places(values):
+            if histogram.is_dated:
+                return histogram.dates(values)
+            return self._place(values, value_axis)
+
+        def common(index):
+            label = labels[index] if index < len(labels) else ""
+            return dict(
+                name=label,
+                showlegend=bool(label) and bool(self._legend),
+                opacity=kwargs.get("alpha"),
+            )
+
+        def bars(index, dataset):
+            left, right, low, high = histogram.bars(dataset)
+            both = np.concatenate([left, right])
+            left, right = (
+                self._plotly_base(value_axis, end, both) for end in (left, right)
+            )
+            base = None  # the end of the axis when it is a log axis
+            if (low != 0).any():
+                low = self._plotly_base(count_axis, low, high)
+                if self._plotext_axis_scale(count_axis) == "log":
+                    high = np.maximum(high, low)  # an empty bin
+                base = self._place(low, count_axis)
+            heights = self._place(high, count_axis) - (0 if base is None else base)
+            # Without an edge, Plotly's template would draw thin lines between the bars
+            marker = {
+                "line": dict(width=0),
+                **bar_style(dataset_style(kwargs, index), 1),
+            }
+            if histogram.is_dated:
+                centers = places((left + right) / 2)
+                widths = histogram.milliseconds(right - left)
+            else:
+                left, right = places(left), places(right)
+                centers, widths = (left + right) / 2, right - left
+            return go.Bar(
+                **{value_axis: centers, count_axis: heights},
+                base=base,
+                width=widths,
+                # Else the bars would stand beside those of other plots as a group
+                offset=-widths / 2,
+                orientation="h" if horizontal else "v",
+                marker=marker,
+                **common(index),
+            )
+
+        def outline(index, dataset):
+            values, counts = histogram.outline(dataset)
+            values = self._plotly_base(value_axis, values, values)
+            counts = self._plotly_base(count_axis, counts, counts)
+            style = dataset_style(kwargs, index)
+            fill = kwargs.get("fill")
+            if fill is None:
+                fill = kwargs.get("histtype") == "stepfilled"
+            if fill:
+                style["facecolor"] = style.get("facecolor", style.get("color"))
+                face, line = area_style({**style, "color": None})
+            else:
+                style["color"] = style.get("edgecolor", style.get("color"))
+                face, line = None, line_style({"linewidth": 1, **style})
+            return go.Scatter(
+                **{
+                    value_axis: places(values),
+                    count_axis: self._place(counts, count_axis),
+                },
+                mode="lines",
+                fill="toself" if fill else None,
+                fillcolor=face,
+                line=line,
+                **common(index),
+            )
+
+        datasets = list(enumerate(histogram.datasets))
+        if histogram.has_bars:
+            return [bars(index, each) for index, each in datasets]
+        # Matplotlib draws the outline of the first dataset on top
+        return [outline(index, each) for index, each in reversed(datasets)]
+
     def _own_plotly_limits(self, axis, limits=(None, None), inverted=False):
         """The values at the left and right (bottom and top) end of a Plotly axis.
 
@@ -2617,6 +2714,7 @@ class LinePlot:
         annotations: list[dict] = []
         last_heatmap_idx: int | None = None
         stackplot_count = 0
+        hist_axes = None
         # Set to "overlay" while building traces whenever a bar-like trace
         # positions itself with an explicit base (stacked bars, Gantt rows,
         # flame frames); Plotly's default "group" barmode would re-offset
@@ -2799,42 +2897,26 @@ class LinePlot:
                     )
                 )
             elif plot_type == "hist":
+                # Plotly would choose other bins, so it only draws the bars
+                if hist_axes is None:
+                    hist_axes = Figure().subplots()
                 kwargs = line["kwargs"]
-                bins = line["bins"]
-                axis = "y" if is_horizontal(kwargs) else "x"
-                bin_kwargs = {}
-                if np.isscalar(bins):
-                    bin_kwargs[f"nbins{axis}"] = bins
-                else:
-                    edges = np.asarray(bins, dtype=float)
-                    if edges.size >= 2:
-                        # Plotly bins by (start, end, size) rather than by
-                        # explicit edges; only an evenly spaced ``bins=``
-                        # array (the common case) can be represented exactly.
-                        spacing = np.diff(edges)
-                        if np.allclose(spacing, spacing[0]):
-                            bin_kwargs[f"{axis}bins"] = dict(
-                                start=float(edges[0]),
-                                end=float(edges[-1]),
-                                size=float(spacing[0]),
-                            )
-                traces.append(
-                    go.Histogram(
-                        **{axis: self._place(line["x"], axis)},
-                        **bin_kwargs,
-                        orientation="h" if axis == "y" else "v",
-                        histnorm=(
-                            "probability density" if kwargs.get("density") else None
-                        ),
-                        cumulative=(
-                            dict(enabled=True) if kwargs.get("cumulative") else None
-                        ),
-                        name=kwargs.get("label", ""),
-                        showlegend=bool(kwargs.get("label")) and bool(self._legend),
-                        marker=bar_style(kwargs, 1),
-                        opacity=kwargs.get("alpha", None),
+                histogram = Histogram(hist_axes, line["x"], line["bins"], kwargs)
+                axis = "y" if histogram.is_horizontal else "x"
+                if histogram.is_named and any(
+                    other["plot_type"] != "hist"
+                    and np.asarray(other.get(axis)).dtype.kind == "U"
+                    for other in self._iter_layer_lines(layers=layers)
+                ):
+                    # Plotly would put the bars, which stand at numbers, behind the names
+                    if allow_unsupported:
+                        continue
+                    raise NotImplementedError(
+                        "Plotly cannot draw a histogram of names beside another plot "
+                        "with names on the same axis; use the matplotlib backend, or "
+                        "pass allow_unsupported=True to skip the histogram for Plotly"
                     )
-                )
+                traces.extend(self._plotly_histogram(histogram, kwargs))
             elif plot_type == "step":
                 kwargs = line["kwargs"]
                 where = kwargs.get("where", "pre")
@@ -3119,8 +3201,6 @@ class LinePlot:
                         )
                     )
             elif plot_type == "eventplot":
-                from matplotlib.figure import Figure
-
                 # Matplotlib resolves the rows, offsets, lengths and styles
                 for row in (
                     Figure().subplots().eventplot(line["positions"], **line["kwargs"])

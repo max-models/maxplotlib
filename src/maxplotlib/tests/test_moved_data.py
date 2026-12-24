@@ -54,6 +54,11 @@ CASES = {
     "broken_barh": (lambda ax: ax.broken_barh([(1, 2), (4, 1)], (2, 3)), XY),
     "hist": (lambda ax: ax.hist([1, 2, 2, 3, 5], bins=[1, 2, 3, 4, 5, 6]), NOT_Y),
     "hist with a range": (lambda ax: ax.hist(X, bins=5, range=(0, 6)), NOT_Y),
+    "hist of several datasets": (
+        lambda ax: ax.hist([[1, 2, 2], [3, 5]], bins=[1, 2, 3, 6]),
+        NOT_Y,
+    ),
+    "hist, step": (lambda ax: ax.hist(X, bins=4, histtype="step"), NOT_Y),
     "gantt": (lambda ax: ax.gantt(["a", "b"], [1, 2], [3, 4]), NOT_Y),
     "flame_chart": (
         lambda ax: ax.flame_chart(["a", "b"], [None, 0], [5, 2], [1, 2]),
@@ -237,14 +242,6 @@ def _places(fig):
                 sides[1]: np.concatenate(np.broadcast_arrays(base, base + length)),
             }
             add(corners["x"], corners["y"])
-        elif trace.type == "histogram":
-            is_upright = trace.orientation != "h"
-            places = [trace.x if is_upright else trace.y]
-            bins = trace.xbins if is_upright else trace.ybins
-            if bins.size is not None:
-                places.append([bins.start, bins.end, bins.start + bins.size])
-            for values in places:
-                add(*((values, []) if is_upright else ([], values)))
         elif trace.type == "box":
             stats = [trace.q1, trace.median, trace.q3, trace.lowerfence]
             stats = np.ravel([*stats, trace.upperfence])

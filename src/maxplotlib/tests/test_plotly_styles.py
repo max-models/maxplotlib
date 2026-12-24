@@ -60,7 +60,7 @@ def _area(draw, **kwargs):
     """The fill color, edge color, edge width and dash Plotly draws; None without an edge."""
     fig = _plotly(draw, **kwargs)
     (item,) = [*fig.data, *fig.layout.shapes]
-    if "marker" in item and item.type in ("bar", "histogram", "scatter"):
+    if "marker" in item and item.type in ("bar", "scatter"):
         if item.type != "scatter" or item.mode == "markers":
             marker = item.marker
             edge = marker.line

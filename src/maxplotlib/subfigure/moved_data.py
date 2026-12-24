@@ -266,7 +266,7 @@ class Move:
         """The bins move with the values, the counts stay."""
         horizontal = kwargs.get("orientation", "vertical") == "horizontal"
         axis = self.y if horizontal else self.x
-        line["x"] = axis.place(line["x"])
+        line["x"] = axis.datasets(line["x"])
         if np.ndim(line["bins"]) == 1:
             line["bins"] = np.sort(axis.place(line["bins"]))
         if kwargs.get("range") is not None:

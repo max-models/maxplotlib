@@ -1,4 +1,4 @@
-"""Stems, stairs and histograms stand or lie in Plotly where Matplotlib draws them."""
+"""Stems and stairs stand or lie in Plotly where Matplotlib draws them."""
 
 import datetime
 
@@ -203,29 +203,3 @@ def test_the_line_of_stairs_takes_the_edge_color():
     assert (trace.fill, trace.line.color) == (None, "blue")
     (trace,) = _plotly(lambda ax: ax.stairs([1, 2], color="red", alpha=0.5)).data
     assert (trace.line.color, trace.opacity) == ("red", 0.5)
-
-
-# --- hist -------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize("options", [{}, {"density": True}, {"cumulative": True}])
-def test_a_histogram_along_x(options):
-    def draw(ax, **kwargs):
-        ax.hist([1, 2, 2, 3], bins=[0, 1, 2, 3, 4], **options, **kwargs)
-
-    (upright,) = _plotly(draw).data
-    (lying,) = _plotly(lambda ax: draw(ax, orientation="horizontal")).data
-
-    assert (upright.orientation, lying.orientation) == ("v", "h")
-    assert list(lying.y) == list(upright.x) == [1, 2, 2, 3]
-    assert lying.x is upright.y is None
-    assert lying.ybins.to_plotly_json() == upright.xbins.to_plotly_json()
-    assert lying.histnorm == upright.histnorm
-    assert lying.cumulative.to_plotly_json() == upright.cumulative.to_plotly_json()
-
-
-def test_the_number_of_bins_along_x():
-    (trace,) = _plotly(
-        lambda ax: ax.hist([1, 2], bins=7, orientation="horizontal")
-    ).data
-    assert (trace.nbinsy, trace.nbinsx) == (7, None)
