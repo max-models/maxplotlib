@@ -2076,18 +2076,7 @@ class LinePlot:
             or getattr(self, "_import_grid_edited", False)
         ):
             ax.grid(self._grid)
-        if self._axis_settings:
-            axis_settings = dict(self._axis_settings)
-            axis_args = axis_settings.pop("args", ())
-            ax.axis(*axis_args, **axis_settings)
-        if self.xmin is not None:
-            ax.axis(xmin=self.xmin)
-        if self.xmax is not None:
-            ax.axis(xmax=self.xmax)
-        if self.ymin is not None:
-            ax.axis(ymin=self.ymin)
-        if self.ymax is not None:
-            ax.axis(ymax=self.ymax)
+        # Before the limits, which Matplotlib finds and checks for the scale of the axis
         if self._xaxis_scale is not None and (
             not hasattr(self, "_import_scales")
             or self._xaxis_scale != self._import_scales[0]
@@ -2100,6 +2089,15 @@ class LinePlot:
             or getattr(self, "_import_yscale_edited", False)
         ):
             ax.set_yscale(self._yaxis_scale, **self._yaxis_scale_kwargs)
+        if self._axis_settings:
+            axis_settings = dict(self._axis_settings)
+            axis_args = axis_settings.pop("args", ())
+            ax.axis(*axis_args, **axis_settings)
+        # Both ends in one call: one end at a time can meet the other on the way
+        if self.xmin is not None or self.xmax is not None:
+            ax.set_xlim(self.xmin, self.xmax)
+        if self.ymin is not None or self.ymax is not None:
+            ax.set_ylim(self.ymin, self.ymax)
         if self._xticks is not None:
             ax.set_xticks(
                 self._xticks,
