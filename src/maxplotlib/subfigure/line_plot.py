@@ -4187,6 +4187,14 @@ class LinePlot:
                     return str(fmt) % value
                 return str(fmt).format(x=value)
 
+            padding = label_kwargs.get("padding", 0)
+            outwards = {}  # 1 when the values of an axis grow to the right or the top
+            for axis in ("x", "y"):
+                (first, last), inverted = self._plotly_limits(axis)
+                if first is not None and last is not None:
+                    inverted = first > last
+                outwards[axis] = -1 if inverted else 1
+
             for line in self._iter_layer_lines(layers=layers):
                 if line["plot_type"] == "bar":
                     x_values = np.asarray(line["x"])
@@ -4199,14 +4207,15 @@ class LinePlot:
                         strict=False,
                     ):
                         edge = base + height
+                        side = -outwards["y"] if height < 0 else outwards["y"]
                         annotations.append(
                             dict(
                                 x=place(tx, x_value),
                                 y=tys(edge),
                                 text=format_bar_label(height),
                                 showarrow=False,
-                                yanchor="top" if height < 0 else "bottom",
-                                yshift=label_kwargs.get("padding", 0),
+                                yanchor="top" if side < 0 else "bottom",
+                                yshift=side * padding,
                             )
                         )
                 elif line["plot_type"] == "barh":
@@ -4220,14 +4229,15 @@ class LinePlot:
                         strict=False,
                     ):
                         edge = start + width
+                        side = -outwards["x"] if width < 0 else outwards["x"]
                         annotations.append(
                             dict(
                                 x=txs(edge),
                                 y=place(ty, y_value),
                                 text=format_bar_label(width),
                                 showarrow=False,
-                                xanchor="right" if width < 0 else "left",
-                                xshift=label_kwargs.get("padding", 0),
+                                xanchor="right" if side < 0 else "left",
+                                xshift=side * padding,
                             )
                         )
 

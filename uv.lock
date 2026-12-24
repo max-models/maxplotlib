@@ -2720,7 +2720,7 @@ requires-dist = [
     { name = "nbstripout", marker = "extra == 'dev'" },
     { name = "pint" },
     { name = "plotext", specifier = ">=6.0,<7" },
-    { name = "plotly" },
+    { name = "plotly", specifier = ">=5.17" },
     { name = "pre-commit", marker = "extra == 'dev'" },
     { name = "pyproject-fmt", marker = "extra == 'dev'" },
     { name = "pytest", marker = "extra == 'test'" },
