@@ -31,9 +31,11 @@ from maxplotlib.subfigure.plotly_styles import (
     line_marker,
     line_mode,
     line_style,
+    marker_size,
     per_item,
     plotly_color,
     plotly_dash,
+    plotly_symbol,
     points_style,
     stairs_outline,
     stem_styles,
@@ -2833,6 +2835,13 @@ class LinePlot:
                     f"{plot_type} is currently supported only by the matplotlib "
                     "backend; pass allow_unsupported=True to skip it for Plotly"
                 )
+            if plot_type in ("plot", "scatter", "step", "errorbar"):
+                try:
+                    plotly_symbol(line["kwargs"].get("marker"))
+                except NotImplementedError:
+                    if allow_unsupported:
+                        continue
+                    raise
             trace_start = len(traces)
             shape_start = len(shapes)
             if plot_type == "plot":
@@ -2877,20 +2886,20 @@ class LinePlot:
                         cmax=kwargs.get("vmax", None),
                     )
                 has_scale = mapped is not None and "colorscale" in mapped
+                marker = kwargs.get("marker")
+                size = kwargs.get("s")
+                if size is not None:
+                    size = np.sqrt(np.asarray(size)) * (96 / 72)
                 marker_dict = dict(
                     **points_style(kwargs, np.size(line["x"]), mapped),
                     showscale=has_scale and bool(kwargs.get("colorbar", False)),
-                    size=(
-                        np.sqrt(np.asarray(kwargs["s"])) * (96 / 72)
-                        if kwargs.get("s") is not None
-                        else None
-                    ),
+                    size=marker_size(marker, size),
                     opacity=kwargs.get("alpha", None),
                 )
                 trace = go.Scatter(
                     x=tx(line["x"]),
                     y=ty(line["y"]),
-                    mode="markers",
+                    mode="none" if draws_no_line(marker) else "markers",
                     name=kwargs.get("label", ""),
                     showlegend=bool(kwargs.get("label")) and bool(self._legend),
                     marker=marker_dict,
