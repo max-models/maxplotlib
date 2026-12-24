@@ -139,6 +139,77 @@ def _plotly_dash(linestyle, linewidth=None):
     return "solid"
 
 
+def _plotly_arrow(arrowprops, fontsize=None):
+    """The heads, color and width of an ``annotate`` arrow, as Plotly names them.
+
+    Matplotlib's own arrow reads the names and the arrow style. The color is left in
+    Matplotlib's words, as Plotly also takes CSS colors. Plotly has one color for an arrow:
+    that of the line, or of the inside for the styles that are an area ("simple" and "fancy").
+    Its arrows are straight and solid: ``connectionstyle`` and ``linestyle`` have no effect.
+    """
+    from matplotlib.colors import to_rgba
+    from matplotlib.font_manager import FontProperties
+    from matplotlib.patches import ArrowStyle, FancyArrowPatch
+
+    props = dict(arrowprops)
+    named = "arrowstyle" in props
+    old = (
+        {key: props.pop(key, None) for key in ("width", "headwidth")}
+        if not named
+        else {}
+    )
+    for key in ("relpos",) if named else ("headlength", "shrink"):
+        props.pop(key, None)
+    color = props.pop("color", None)
+    # In Matplotlib, color wins over the long names, but the short ones win over it
+    edge, face = (
+        [props.pop(short, None), color, props.pop(long, None)]
+        for short, long in (("ec", "edgecolor"), ("fc", "facecolor"))
+    )
+    patch = FancyArrowPatch((0, 0), (1, 1), **props)
+    style, linewidth = patch.get_arrowstyle(), patch.get_linewidth()
+    points = props.get("mutation_scale")
+    if points is None:
+        points = FontProperties(size=fontsize or 10).get_size_in_points()
+
+    if isinstance(style, (ArrowStyle.Simple, ArrowStyle.Fancy)):
+        heads = "end"
+        width, head_width = style.tail_width * points, style.head_width * points
+        if not named:
+            width = 4 if old["width"] is None else old["width"]
+            head_width = 12 if old["headwidth"] is None else old["headwidth"]
+        choices = [*face, patch.get_facecolor()]
+    else:
+        name = getattr(style, "arrow", "")
+        if not name or set(name.replace("<|", "").replace("|>", "")) & set("[]|"):
+            raise NotImplementedError(
+                f"Plotly has no arrow style {arrowprops['arrowstyle']!r}; use the matplotlib "
+                "backend, or a style with plain heads such as '->'"
+            )
+        heads = "+".join(
+            end for end, sign in (("end", ">"), ("start", "<")) if sign in name
+        )
+        # Two sides drawn with the line
+        width, head_width = linewidth, 2 * style.head_width * points + linewidth
+        choices = [*edge, patch.get_edgecolor()]
+    color = next(choice for choice in choices if choice is not None)
+    if width <= 0 or (isinstance(color, str) and color.lower() == "none"):
+        color = (0, 0, 0, 0)
+    elif patch.get_alpha() is not None and is_color_like(color):
+        color = to_rgba(color, patch.get_alpha())
+    width = max(float(width), 0.1)  # the smallest Plotly takes
+    size = max(float(head_width) / (5 * width), 0.3)  # its heads are 5 line widths wide
+    return dict(
+        arrowside=heads or "none",
+        arrowhead=2,
+        startarrowhead=2,
+        arrowsize=size,
+        startarrowsize=size,
+        arrowwidth=width,
+        arrowcolor=color,
+    )
+
+
 def _datasets(values):
     """The data of each box or violin, split as Matplotlib does.
 
@@ -1580,7 +1651,9 @@ class LinePlot:
         **kwargs: Forwarded to ax.annotate (e.g., arrowprops, fontsize, color,
             ha, va). There is an arrow only with ``arrowprops``, which can be
             empty. With ``textcoords="offset points"``, ``xytext`` is the
-            distance from ``xy``.
+            distance from ``xy``. Plotly draws the heads, color and width of
+            ``arrowprops``, but every arrow straight and solid, and refuses
+            brackets and wedges.
         """
         ld = {
             "text": text,
@@ -3950,19 +4023,24 @@ class LinePlot:
                     ann = dict(x=x, y=y, text=line["text"], font=font, **anchors)
                     xytext = line["xytext"]
                     # As in Matplotlib: an arrow only when asked for, else the text at xytext
-                    ann["showarrow"] = kwargs.get("arrowprops") is not None
+                    arrowprops = kwargs.get("arrowprops")
+                    ann["showarrow"] = arrowprops is not None
+                    if ann["showarrow"]:
+                        size = kwargs.get("fontsize", kwargs.get("size"))
+                        ann.update(_plotly_arrow(arrowprops, size))
+                        ann["arrowcolor"] = plotly_color(ann["arrowcolor"])
                     if offset:
                         # From the point, as Matplotlib takes xy for a missing xytext
                         dx, dy = map(float, line["xy"] if xytext is None else xytext)
                         if ann["showarrow"]:
-                            ann.update(arrowhead=2, ax=dx, ay=-dy)
+                            ann.update(ax=dx, ay=-dy)
                         else:
                             ann.update(xshift=dx, yshift=dy)
                     else:
                         if xytext is not None:
                             x, y = txs(float(xytext[0])), tys(float(xytext[1]))
                         if ann["showarrow"]:
-                            ann.update(arrowhead=2, axref="x", ayref="y", ax=x, ay=y)
+                            ann.update(axref="x", ayref="y", ax=x, ay=y)
                         else:
                             ann.update(x=x, y=y)
                     annotations.append(ann)
