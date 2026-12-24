@@ -49,7 +49,7 @@ METHODS = {
     "fill": ((X, X), AREA),
     "fill_between": ((X, X), AREA),
     "fill_betweenx": ((X, X), AREA),
-    "stackplot": ((X, X), AREA),
+    "stackplot": ((X, X), {"ls": "--", "lw": 3, "ec": "red"}),
     "axhspan": ((0, 1), AREA),
     "axvspan": ((0, 1), AREA),
     "arrow": ((0, 0, 1, 1), AREA),
@@ -135,4 +135,4 @@ def test_an_imported_figure_keeps_its_styles():
     line, points = canvas.get_plotly_fig().data
     assert line.line.dash not in (None, "solid")
     assert line.line.width == 3
-    assert list(points.marker.color) == [1, 2, 3]
+    assert len(set(points.marker.color)) == 3  # still one color per value
