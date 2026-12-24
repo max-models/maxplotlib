@@ -68,6 +68,22 @@ CASES = {
     "stairs without a baseline": (lambda ax: ax.stairs([2, 5], baseline=None), XY),
     "stem": (lambda ax: ax.stem(X, Y), XY),
     "stem with a bottom": (lambda ax: ax.stem(X, Y, bottom=2), XY),
+    "hist along x": (
+        lambda ax: ax.hist(X, bins=[1, 2, 3, 6], orientation="horizontal"),
+        ("yshift", "yscale"),
+    ),
+    "hist along x with even bins": (
+        lambda ax: ax.hist(X, bins=[1, 3, 5, 7], orientation="horizontal"),
+        ("yshift", "yscale"),
+    ),
+    "stairs along x": (
+        lambda ax: ax.stairs([2, 5, 3], [1, 2, 4, 5], orientation="horizontal"),
+        XY,
+    ),
+    "stem along x": (
+        lambda ax: ax.stem(X, Y, bottom=1, orientation="horizontal"),
+        XY,
+    ),
     "stackplot": (lambda ax: ax.stackplot(X, Y / 2, Y / 3), XY),
     "fill_between": (lambda ax: ax.fill_between(X, Y), XY),
     "fill_between arrays": (lambda ax: ax.fill_between(X, Y, Y / 2), XY),
@@ -167,18 +183,6 @@ CASES = {
         XY,
     ),
 }
-# Plotly draws these upright
-ALONG_X = {
-    "hist": (
-        lambda ax: ax.hist(X, bins=[1, 2, 3, 6], orientation="horizontal"),
-        ("yshift", "yscale"),
-    ),
-    "stairs": (
-        lambda ax: ax.stairs([2, 5, 3], [1, 2, 4, 5], orientation="horizontal"),
-        XY,
-    ),
-    "stem": (lambda ax: ax.stem(X, Y, bottom=1, orientation="horizontal"), XY),
-}
 # What has no place in the data, or is an artist of an imported figure
 NOT_MOVED = {"pie", "table", "colorbar", "matplotlib_artist"}
 
@@ -191,8 +195,8 @@ def _canvas(draw, limits=LIMITS, **move):
     return canvas
 
 
-def _case(name, cases=CASES):
-    draw, settings = cases[name]
+def _case(name):
+    draw, settings = CASES[name]
     return draw, {setting: MOVE[setting] for setting in settings}
 
 
@@ -234,10 +238,13 @@ def _places(fig):
             }
             add(corners["x"], corners["y"])
         elif trace.type == "histogram":
-            add(trace.x, [])
-            if trace.xbins.size is not None:
-                bins = trace.xbins
-                add([bins.start, bins.end, bins.start + bins.size], [])
+            is_upright = trace.orientation != "h"
+            places = [trace.x if is_upright else trace.y]
+            bins = trace.xbins if is_upright else trace.ybins
+            if bins.size is not None:
+                places.append([bins.start, bins.end, bins.start + bins.size])
+            for values in places:
+                add(*((values, []) if is_upright else ([], values)))
         elif trace.type == "box":
             stats = [trace.q1, trace.median, trace.q3, trace.lowerfence]
             stats = np.ravel([*stats, trace.upperfence])
@@ -309,12 +316,11 @@ def test_every_kind_of_plot_is_here():
 
 
 @pytest.mark.parametrize(
-    "name, cases",
-    [(name, CASES) for name in CASES] + [(name, ALONG_X) for name in ALONG_X],
-    ids=[*CASES, *(f"{name} along x" for name in ALONG_X)],
+    "name",
+    CASES,
 )
-def test_matplotlib_draws_the_same_picture(name, cases):
-    draw, move = _case(name, cases)
+def test_matplotlib_draws_the_same_picture(name):
+    draw, move = _case(name)
 
     plain = _pixels(_canvas(draw))
     moved = _pixels(_canvas(draw, **move))

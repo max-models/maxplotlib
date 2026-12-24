@@ -347,3 +347,53 @@ def font_style(kwargs, fontsize):
         if has_all or any(name in given for name in group)
     }
     return dict(color=plotly_color(kwargs.get("color")), **font)
+
+
+def stairs_outline(values, edges, baseline):
+    """The places along the edges and the heights of ``stairs``, with a gap where there is no value."""
+    from matplotlib.patches import StepPatch
+    from matplotlib.path import Path
+
+    edges = np.asarray(edges)
+    # The edges by their number: they can be dates
+    path = StepPatch(values, np.arange(edges.size), baseline=baseline).get_path()
+    if not len(path.vertices):
+        return edges[:0], np.array([])
+    starts = np.flatnonzero(path.codes == Path.MOVETO)[1:]
+    numbers, heights = np.insert(path.vertices, starts, np.nan, axis=0).T
+    if not starts.size:
+        return edges[numbers.astype(int)], heights
+    places = [None if np.isnan(n) else edges[int(n)] for n in numbers]
+    return np.array(places, dtype=object), heights
+
+
+def stem_styles(kwargs):
+    """Mode, line and marker of the heads, the stems and the baseline of ``stem``.
+
+    Matplotlib reads the three format strings and refuses other names, such as ``color``.
+    """
+    from matplotlib.figure import Figure
+
+    drawn = Figure().subplots().stem([0], [1], **kwargs)
+    (stem_color,), (stem_dash,) = (
+        drawn.stemlines.get_colors(),
+        drawn.stemlines.get_linestyle(),
+    )
+    width = float(drawn.stemlines.get_linewidth()[0])
+
+    def line(artist):
+        style = dict(
+            color=artist.get_color(),
+            linestyle=artist.get_linestyle(),
+            linewidth=artist.get_linewidth(),
+            marker=artist.get_marker(),
+            markersize=artist.get_markersize(),
+        )
+        return dict(
+            mode=line_mode(style), line=line_style(style), marker=line_marker(style)
+        )
+
+    stems = dict(
+        color=plotly_color(stem_color), dash=plotly_dash(stem_dash), width=width
+    )
+    return line(drawn.markerline), dict(mode="lines", line=stems), line(drawn.baseline)
