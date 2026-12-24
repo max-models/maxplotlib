@@ -262,3 +262,17 @@ def test_every_method_keeps_width_and_dash_pattern(method):
 
     line = _line_of(fig)
     assert (line.dash, line.width, line.color) == ("10px,3px", 2, "red")
+
+
+@pytest.mark.parametrize("method", ["axhline", "axvline", "hlines", "vlines"])
+def test_css_colors_are_kept(method):
+    fig = _plotly(lambda ax: STYLED[method](ax, color="rgb(0,128,0)"))
+
+    assert _line_of(fig).color == "rgb(0,128,0)"
+
+
+def test_segments_take_a_list_of_css_colors():
+    colors = ["rgb(0,128,0)", "hsl(0,100%,50%)"]
+    fig = _plotly(lambda ax: ax.hlines([1, 2], 0, 1, colors=colors))
+
+    assert [shape.line.color for shape in fig.layout.shapes] == colors
