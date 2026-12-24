@@ -3434,7 +3434,8 @@ class LinePlot:
                 colors = _per_line(
                     kwargs.get("color", kwargs.get("colors", "black")),
                     count,
-                    is_color_like,
+                    # any string: Plotly takes CSS colors that Matplotlib does not
+                    lambda color: isinstance(color, str) or is_color_like(color),
                 )
                 linestyles = _per_line(
                     kwargs.get("linestyle", kwargs.get("linestyles")),
