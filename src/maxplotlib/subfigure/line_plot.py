@@ -2022,10 +2022,12 @@ class LinePlot:
                         **_mpl_mappable_kwargs(line),
                     )
                 elif line["plot_type"] == "patch":
-                    ax.add_patch(
-                        line["patch"],
-                        **line["kwargs"],
+                    # A copy, as an artist can be in one figure only
+                    patch = copy.copy(line["patch"])
+                    patch.set(
+                        **{k: v for k, v in line["kwargs"].items() if k != "hovertext"}
                     )
+                    ax.add_patch(patch)
                 elif line["plot_type"] == "colorbar" and line.get("span_figure"):
                     # Drawn by the Canvas once every subplot exists.
                     self._figure_colorbar = (im, line["label"])
