@@ -9,7 +9,11 @@ from matplotlib.cbook import boxplot_stats
 from matplotlib.colors import is_color_like
 
 from maxplotlib.utils import xarray_support
-from maxplotlib.utils.plot_format import apply_plot_format, draws_no_line
+from maxplotlib.utils.plot_format import (
+    apply_plot_format,
+    canonical_line_kwargs,
+    draws_no_line,
+)
 
 # Keyword arguments that every drawing method accepts and that are handled by
 # maxplotlib itself rather than being forwarded to a backend drawing call.
@@ -479,12 +483,12 @@ class LinePlot:
         # drawing method accepts them without leaking them into Matplotlib.
         kwargs = obj.get("kwargs")
         if isinstance(kwargs, dict):
+            # The ``c`` of a scatter plot can be data, and goes together with ``color``
+            keep = ("c",) if obj["plot_type"] == "scatter" else ()
+            kwargs = obj["kwargs"] = canonical_line_kwargs(kwargs, keep)
             for key in _NEUTRAL_KWARGS:
                 if key in kwargs:
                     obj[key] = kwargs.pop(key)
-            # TikZ's spelling of Matplotlib's linewidth, accepted by every backend
-            if "line_width" in kwargs and "linewidth" not in kwargs:
-                kwargs["linewidth"] = kwargs.pop("line_width")
         for key in _NEUTRAL_KWARGS:
             obj.setdefault(key, None)
         self.line_data.append(obj)
