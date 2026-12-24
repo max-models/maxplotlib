@@ -11,7 +11,8 @@ from matplotlib.figure import Figure
 from matplotlib.transforms import Affine2D
 
 from maxplotlib.subfigure.areas import joined, polygons, regions_between
-from maxplotlib.subfigure.error_bars import draws_bars_only, error_bars
+from maxplotlib.subfigure.bars import bar_centers, bar_thickness
+from maxplotlib.subfigure.error_bars import LIMITS, draws_bars_only, error_bars
 from maxplotlib.subfigure.histogram import Histogram, hist_data
 from maxplotlib.subfigure.moved_data import (
     Move,
@@ -26,6 +27,7 @@ from maxplotlib.subfigure.plotly_styles import (
     arrow_style,
     bar_style,
     dataset_style,
+    error_style,
     font_style,
     is_one_color,
     is_one_linestyle,
@@ -33,6 +35,7 @@ from maxplotlib.subfigure.plotly_styles import (
     line_mode,
     line_style,
     marker_size,
+    one_bar_style,
     per_item,
     plotly_color,
     plotly_dash,
@@ -648,8 +651,10 @@ class LinePlot:
         **kwargs: Additional keyword arguments forwarded to the backend
             (e.g., color, width, bottom, alpha, edgecolor, linewidth, label).
             ``bottom`` stacks the bars on every backend (it becomes Plotly's
-            ``base``).
+            ``base``), and ``log=True`` sets the scale of the axis with the heights.
         """
+        if kwargs.pop("log", False):
+            self.set_yscale("log")
         ld = {
             "x": np.array(x),
             "height": np.array(height),
@@ -663,8 +668,11 @@ class LinePlot:
         """Add a horizontal bar chart.
 
         ``left`` offsets the bars on every backend (it becomes Plotly's
-        ``base``); ``height``, ``alpha`` and ``edgecolor`` are honored too.
+        ``base``); ``height``, ``alpha`` and ``edgecolor`` are honored too, and
+        ``log=True`` sets the scale of the axis with the widths.
         """
+        if kwargs.pop("log", False):
+            self.set_xscale("log")
         self._add(
             {
                 "y": np.array(y),
@@ -2594,6 +2602,150 @@ class LinePlot:
             return first > last
         return inverted
 
+    def _plotly_error_lengths(self, line, axis):
+        """The :class:`ErrorBars` along ``axis`` with their lengths as drawn."""
+        bars = error_bars(line, axis)
+        if self._plotext_axis_scale(axis) == "symlog":
+            values = np.asarray(line[axis], dtype=float)
+            here = self._place(values, axis)
+            bars.lower = here - self._place(values - bars.lower, axis)
+            bars.upper = self._place(values + bars.upper, axis) - here
+        return bars
+
+    @staticmethod
+    def _plotly_error_spec(bars, style):
+        sides = dict(array=bars.upper)
+        if not bars.is_symmetric:
+            sides.update(arrayminus=bars.lower, symmetric=False)
+        return dict(type="data", visible=True, **sides, **style)
+
+    @staticmethod
+    def _refuse_plotly_errors(line, axis):
+        """Plotly leaves out error bars along dates and names without a word."""
+        units = Units([line[axis]])
+        if units.are_dates or units.are_names:
+            raise NotImplementedError(
+                f"Plotly cannot draw {axis}err between dates or names; use the "
+                "matplotlib backend, or pass allow_unsupported=True to skip the "
+                "plot for Plotly"
+            )
+
+    def _plotly_bar_errors(self, line, places, lengths, across, along):
+        """``error_x`` and ``error_y`` of ``bar`` or ``barh``."""
+        kwargs = line["kwargs"]
+        options = canonical_line_kwargs(kwargs.get("error_kw") or {})
+        if any(name in options for names in LIMITS.values() for name in names):
+            raise NotImplementedError(
+                "Plotly cannot draw limits on the error bars of a bar plot; use "
+                "errorbar, the matplotlib backend, or pass allow_unsupported=True to "
+                "skip the plot for Plotly"
+            )
+        for name in ("ecolor", "capsize"):
+            if kwargs.get(name) is not None:
+                options.setdefault(name, kwargs[name])
+        base = kwargs.get("left" if along == "x" else "bottom")
+        ends = lengths if base is None else np.asarray(base, dtype=float) + lengths
+        entry = {across: places, along: ends, "kwargs": options}
+        errors = {}
+        for axis in ("x", "y"):
+            if kwargs.get(f"{axis}err") is None:
+                continue
+            entry[f"{axis}err"] = kwargs[f"{axis}err"]
+            self._refuse_plotly_errors(entry, axis)
+            errors[f"error_{axis}"] = self._plotly_error_spec(
+                self._plotly_error_lengths(entry, axis), error_style(options, "black")
+            )
+        return errors
+
+    def _plotly_bars(self, line, index):
+        """The traces of ``bar`` or ``barh``; ``index`` is the number of the first one."""
+        kwargs = line["kwargs"]
+        is_upright = line["plot_type"] == "bar"
+        across, along = ("x", "y") if is_upright else ("y", "x")
+        lengths = np.atleast_1d(line["height" if is_upright else "width"])
+        places = np.atleast_1d(line[across])
+        count = max(places.size, lengths.size)
+        places, lengths = (np.broadcast_to(v, count) for v in (places, lengths))
+        base = kwargs.get("bottom" if is_upright else "left")
+        if base is not None:
+            base = np.asarray(base, dtype=float)
+            self._plotly_barmode_hint = "overlay"
+
+        errors = self._plotly_bar_errors(line, places, lengths, across, along)
+        if self._plotext_axis_scale(along) == "symlog":
+            start = np.zeros(count) if base is None else base
+            ends = self._place(start + lengths, along)
+            if base is not None:
+                base = self._place(base, along)
+            lengths = ends - self._place(start, along)
+
+        align = kwargs.get("align", "center")
+        if align not in ("center", "edge"):
+            raise ValueError(f"align must be 'center' or 'edge', got {align!r}")
+        thickness = bar_thickness(line)
+        offset = None  # else Plotly could not put bars side by side as a group
+        if align == "edge":
+            offset = np.minimum(thickness, 0)
+        elif kwargs.get("height" if not is_upright else "width") is None:
+            thickness = None
+
+        tick_labels = kwargs.get("tick_label")
+        placed = self._place(places, across)
+        if tick_labels is not None:
+            if placed.dtype.kind == "M":
+                placed = placed.astype("datetime64[ms]")
+            tick_labels = np.broadcast_to(tick_labels, count).tolist()
+            self._plotly_box_ticks[across] = list(
+                zip(placed.tolist(), tick_labels, strict=True)
+            )
+
+        label = kwargs.get("label", "")
+        names = None
+        if label is not None and not isinstance(label, str) and np.iterable(label):
+            names, label = [str(name) for name in label], ""
+            if len(names) != count:
+                raise ValueError(f"{len(names)} labels for {count} bars")
+            if kwargs.get("color") is None and kwargs.get("facecolor") is None:
+                # Plotly's next color has no name, which the legend would need
+                kwargs = {**kwargs, "color": f"C{index}"}
+        marker = bar_style(kwargs, count)
+        group = f"bars{index}" if names else None
+        traces = [
+            go.Bar(
+                **{across: placed, along: lengths},
+                base=base,
+                width=None if thickness is None else np.abs(thickness),
+                offset=offset,
+                orientation="v" if is_upright else "h",
+                name=label,
+                legendgroup=group,
+                showlegend=bool(label) and bool(self._legend),
+                marker=marker,
+                opacity=kwargs.get("alpha"),
+                offsetgroup=kwargs.get("offsetgroup"),
+                **errors,
+            )
+        ]
+        if names and self._legend:
+            for number, name in enumerate(names):
+                if not name or name.startswith("_"):  # not in Matplotlib's legend
+                    continue
+                traces.append(
+                    go.Scatter(
+                        x=[None],
+                        y=[None],
+                        mode="markers",
+                        marker=dict(
+                            symbol="square", size=10, **one_bar_style(marker, number)
+                        ),
+                        opacity=kwargs.get("alpha"),
+                        name=name,
+                        legendgroup=group,
+                        showlegend=True,
+                    )
+                )
+        return traces
+
     def _plotly_errorbar(self, line, index):
         """The traces of ``errorbar``; ``index`` is the number of the first one.
 
@@ -2604,19 +2756,8 @@ class LinePlot:
         for axis in ("x", "y"):
             if line.get(f"{axis}err") is None:
                 continue
-            units = Units([line[axis]])
-            if units.are_dates or units.are_names:
-                raise NotImplementedError(
-                    f"Plotly cannot draw {axis}err between dates or names; use the "
-                    "matplotlib backend, or pass allow_unsupported=True to skip the "
-                    "plot for Plotly"
-                )
-            bar = bars[axis] = error_bars(line, axis)
-            if self._plotext_axis_scale(axis) == "symlog":  # lengths as drawn
-                values = np.asarray(line[axis], dtype=float)
-                here = self._place(values, axis)
-                bar.lower = here - self._place(values - bar.lower, axis)
-                bar.upper = self._place(values + bar.upper, axis) - here
+            self._refuse_plotly_errors(line, axis)
+            bars[axis] = self._plotly_error_lengths(line, axis)
         has_arrows = any(
             bar.lower_arrows.any() or bar.upper_arrows.any() for bar in bars.values()
         )
@@ -2625,25 +2766,10 @@ class LinePlot:
         if (has_arrows or bars_only) and kwargs.get("color") is None:
             # Plotly's next color has no name, which the other traces would need
             kwargs = {**kwargs, "color": f"C{index}"}
-        ecolor = kwargs.get("ecolor")
-        ecolor = plotly_color(kwargs.get("color") if ecolor is None else ecolor)
-        widths = (kwargs.get(n) for n in ("elinewidth", "linewidth", "capthick"))
-        # Without ``capsize``, Matplotlib draws no caps and Plotly its own, which would hide
-        # the arrow heads
-        capsize = kwargs.get("capsize")
+        style = error_style(kwargs, kwargs.get("color"))
+        ecolor, capsize = style["color"], style["width"]
         if capsize is None and has_arrows:
-            capsize = 0
-        style = dict(
-            color=ecolor,
-            thickness=next((width for width in widths if width is not None), None),
-            width=None if capsize is None else float(capsize),
-        )
-
-        def error_spec(bar):
-            sides = dict(array=bar.upper)
-            if not bar.is_symmetric:
-                sides.update(arrayminus=bar.lower, symmetric=False)
-            return dict(type="data", visible=True, **sides, **style)
+            style["width"] = 0  # Plotly's own caps would hide the arrow heads
 
         places = dict(x=self._place_x(line["x"]), y=self._place_y(line["y"]))
         in_legend = bool(label) and bool(self._legend)
@@ -2657,7 +2783,10 @@ class LinePlot:
                 line=line_style(kwargs),
                 marker=None if bars_only else line_marker(kwargs),
                 opacity=kwargs.get("alpha"),
-                **{f"error_{axis}": error_spec(bar) for axis, bar in bars.items()},
+                **{
+                    f"error_{axis}": self._plotly_error_spec(bar, style)
+                    for axis, bar in bars.items()
+                },
             )
         ]
         if bars_only and in_legend:  # where Plotly shows lines and markers only
@@ -3032,45 +3161,12 @@ class LinePlot:
                 traces.append(trace)
                 if has_scale:
                     last_heatmap_idx = len(traces) - 1
-            elif plot_type == "bar":
-                kwargs = line["kwargs"]
-                base = kwargs.get("bottom")
-                if base is not None:
-                    base = np.asarray(base, dtype=float)
-                    self._plotly_barmode_hint = "overlay"
-                trace = go.Bar(
-                    x=tx(line["x"]),
-                    y=np.asarray(line["height"]),
-                    base=base,
-                    width=kwargs.get("width", None),
-                    orientation="v",
-                    name=kwargs.get("label", ""),
-                    showlegend=bool(kwargs.get("label")) and bool(self._legend),
-                    marker=bar_style(kwargs, np.size(line["x"])),
-                    opacity=kwargs.get("alpha", None),
-                    offsetgroup=kwargs.get("offsetgroup", None),
-                )
-                traces.append(trace)
-            elif plot_type == "barh":
-                kwargs = line["kwargs"]
-                base = kwargs.get("left")
-                if base is not None:
-                    base = np.asarray(base, dtype=float)
-                    self._plotly_barmode_hint = "overlay"
-                traces.append(
-                    go.Bar(
-                        x=np.asarray(line["width"]),
-                        y=ty(line["y"]),
-                        base=base,
-                        width=kwargs.get("height", None),
-                        orientation="h",
-                        name=kwargs.get("label", ""),
-                        showlegend=bool(kwargs.get("label")) and bool(self._legend),
-                        marker=bar_style(kwargs, np.size(line["y"])),
-                        opacity=kwargs.get("alpha", None),
-                        offsetgroup=kwargs.get("offsetgroup", None),
-                    )
-                )
+            elif plot_type in ("bar", "barh"):
+                try:
+                    traces.extend(self._plotly_bars(line, len(traces)))
+                except NotImplementedError:
+                    if not allow_unsupported:
+                        raise
             elif plot_type == "hist":
                 # Plotly would choose other bins, so it only draws the bars
                 if hist_axes is None:
@@ -4320,7 +4416,7 @@ class LinePlot:
 
             for line in self._iter_layer_lines(layers=layers):
                 if line["plot_type"] == "bar":
-                    x_values = np.asarray(line["x"])
+                    x_values = bar_centers(line)
                     heights = np.asarray(line["height"])
                     bottom = np.asarray(line["kwargs"].get("bottom", 0))
                     for x_value, height, base in zip(
@@ -4342,7 +4438,7 @@ class LinePlot:
                             )
                         )
                 elif line["plot_type"] == "barh":
-                    y_values = np.asarray(line["y"])
+                    y_values = bar_centers(line)
                     widths = np.asarray(line["width"])
                     left = np.asarray(line["kwargs"].get("left", 0))
                     for y_value, width, start in zip(

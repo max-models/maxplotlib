@@ -2,6 +2,7 @@
 
 import numpy as np
 
+from maxplotlib.subfigure.bars import DAY_IN_MS
 from maxplotlib.subfigure.units import Units
 
 #: The options that decide where the bars stand and how high they are.
@@ -17,7 +18,6 @@ _SHAPE_OPTIONS = (
     "rwidth",
     "stacked",
 )
-_DAY_IN_MS = 86_400_000
 
 
 def hist_data(x):
@@ -81,7 +81,7 @@ class Histogram:
     @staticmethod
     def milliseconds(days):
         """Plotly's unit for lengths on an axis with dates."""
-        return np.asarray(days) * _DAY_IN_MS
+        return np.asarray(days) * DAY_IN_MS
 
     def names(self):
         """The number and the name of each category."""

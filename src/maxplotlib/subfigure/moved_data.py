@@ -242,7 +242,10 @@ class Move:
 
     def _bar_sizes(self, kwargs, across, thickness):
         if across.scale != 1:
-            kwargs[thickness] = across.size(kwargs.get(thickness, 0.8))
+            # A bar beside its place has the sign of its width as a direction
+            is_beside = kwargs.get("align") == "edge"
+            change = across.length if is_beside else across.size
+            kwargs[thickness] = change(kwargs.get(thickness, 0.8))
         self._update(kwargs, self.x.errors, "xerr")
         self._update(kwargs, self.y.errors, "yerr")
 
