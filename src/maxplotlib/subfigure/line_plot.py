@@ -22,6 +22,7 @@ from maxplotlib.subfigure.plotly_styles import (
     arrow_style,
     bar_style,
     closed,
+    font_style,
     is_one_color,
     is_one_linestyle,
     line_marker,
@@ -148,7 +149,7 @@ def _wide_frames(starts, durations):
     return np.abs(durations) > 0.1 * np.ptp(ends)
 
 
-def _plotly_arrow(arrowprops, fontsize=None):
+def _plotly_arrow(arrowprops, fontsize):
     """The heads, color and width of an ``annotate`` arrow, as Plotly names them.
 
     Matplotlib's own arrow reads the names and the arrow style. The color is left in
@@ -157,7 +158,6 @@ def _plotly_arrow(arrowprops, fontsize=None):
     Its arrows are straight and solid: ``connectionstyle`` and ``linestyle`` have no effect.
     """
     from matplotlib.colors import to_rgba
-    from matplotlib.font_manager import FontProperties
     from matplotlib.patches import ArrowStyle, FancyArrowPatch
 
     props = dict(arrowprops)
@@ -179,7 +179,7 @@ def _plotly_arrow(arrowprops, fontsize=None):
     style, linewidth = patch.get_arrowstyle(), patch.get_linewidth()
     points = props.get("mutation_scale")
     if points is None:
-        points = FontProperties(size=fontsize or 10).get_size_in_points()
+        points = fontsize
 
     if isinstance(style, (ArrowStyle.Simple, ArrowStyle.Fancy)):
         heads = "end"
@@ -2583,7 +2583,7 @@ class LinePlot:
             for line in layer_lines:
                 yield move.line(line)
 
-    def plot_plotly(self, layers=None, allow_unsupported=False):
+    def plot_plotly(self, layers=None, allow_unsupported=False, fontsize=10):
         if hasattr(self, "_import_projection"):
             raise NotImplementedError(
                 "Imported projections require the Matplotlib backend or fallback='raster'"
@@ -3085,13 +3085,7 @@ class LinePlot:
                 contours = dict(coloring="lines")
                 if self._clabel_kwargs is not None:
                     contours["showlabels"] = True
-                    contours["labelfont"] = {
-                        "size": self._clabel_kwargs.get(
-                            "size", self._clabel_kwargs.get("fontsize")
-                        ),
-                        "color": self._clabel_kwargs.get("color"),
-                        "family": self._clabel_kwargs.get("family"),
-                    }
+                    contours["labelfont"] = font_style(self._clabel_kwargs, fontsize)
                 traces.append(
                     go.Contour(
                         x=line["x"],
@@ -3112,13 +3106,7 @@ class LinePlot:
                 contours = {}
                 if self._clabel_kwargs is not None:
                     contours["showlabels"] = True
-                    contours["labelfont"] = {
-                        "size": self._clabel_kwargs.get(
-                            "size", self._clabel_kwargs.get("fontsize")
-                        ),
-                        "color": self._clabel_kwargs.get("color"),
-                        "family": self._clabel_kwargs.get("family"),
-                    }
+                    contours["labelfont"] = font_style(self._clabel_kwargs, fontsize)
                 traces.append(
                     go.Contour(
                         x=line["x"],
@@ -3861,15 +3849,7 @@ class LinePlot:
                     "center_baseline": "middle",
                     "baseline": "bottom",
                 }
-                font_family = kwargs.get("fontfamily", kwargs.get("family", None))
-                if isinstance(font_family, (list, tuple)):
-                    font_family = ", ".join(font_family)
-                font = dict(
-                    color=plotly_color(kwargs.get("color", None)),
-                    size=kwargs.get("fontsize", None),
-                    family=font_family,
-                    weight=kwargs.get("fontweight", None),
-                )
+                font = font_style(kwargs, fontsize)
                 ha = kwargs.get("ha", kwargs.get("horizontalalignment"))
                 va = kwargs.get("va", kwargs.get("verticalalignment"))
                 anchors = dict(
@@ -3924,7 +3904,7 @@ class LinePlot:
                     arrowprops = kwargs.get("arrowprops")
                     ann["showarrow"] = arrowprops is not None
                     if ann["showarrow"]:
-                        size = kwargs.get("fontsize", kwargs.get("size"))
+                        size = font.get("size", fontsize)
                         ann.update(_plotly_arrow(arrowprops, size))
                         ann["arrowcolor"] = plotly_color(ann["arrowcolor"])
                     if offset:
