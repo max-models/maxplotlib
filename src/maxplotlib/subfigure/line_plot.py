@@ -7,7 +7,16 @@ import numpy as np
 import plotly.graph_objects as go
 from matplotlib.cbook import boxplot_stats
 from matplotlib.colors import is_color_like
+from matplotlib.transforms import Affine2D
 
+from maxplotlib.subfigure.moved_data import (
+    Move,
+    box_positions,
+    box_widths,
+    image_extent,
+    is_horizontal,
+    split_datasets,
+)
 from maxplotlib.utils import xarray_support
 from maxplotlib.utils.plot_format import (
     apply_plot_format,
@@ -127,6 +136,14 @@ _PLOTLY_DASHES = {
 _PLOTLY_STEP_SHAPES = {"pre": "vh", "post": "hv", "mid": "hvh"}
 
 
+def _wide_frames(starts, durations):
+    """Which frames of a flame chart have room for a label: a tenth of its width."""
+    if not len(durations):
+        return []
+    ends = np.concatenate([starts, starts + durations])
+    return np.abs(durations) > 0.1 * np.ptp(ends)
+
+
 def _plotly_dash(linestyle, linewidth=None):
     """Plotly's ``dash`` for a Matplotlib line style.
 
@@ -212,36 +229,6 @@ def _plotly_arrow(arrowprops, fontsize=None):
         arrowwidth=width,
         arrowcolor=color,
     )
-
-
-def _datasets(values):
-    """The data of each box or violin, split as Matplotlib does.
-
-    A flat list or a 1-D array is one dataset, a 2-D array has one per column,
-    and a list of lists one per entry.
-    """
-    if isinstance(values, np.ndarray) and values.ndim == 2:
-        return [np.asarray(column, dtype=float) for column in values.T]
-    if len(values) and np.ndim(values[0]) > 0:
-        return [np.asarray(entry, dtype=float).reshape(-1) for entry in values]
-    return [np.asarray(values, dtype=float)]
-
-
-def _positions(kwargs, count):
-    """The places of boxes or violins, 1, 2, ... unless given."""
-    positions = kwargs.get("positions")
-    if positions is None:
-        return np.arange(1, count + 1)
-    if len(positions) != count:
-        raise ValueError(f"{len(positions)} positions for {count} datasets")
-    return np.asarray(positions)
-
-
-def _is_horizontal(kwargs):
-    """Whether boxes or violins lie along the x axis."""
-    if kwargs.get("vert") is not None:
-        return not kwargs["vert"]
-    return kwargs.get("orientation", "vertical") == "horizontal"
 
 
 def _per_line(values, count, is_single):
@@ -385,8 +372,14 @@ class LinePlot:
             legend (bool): Whether to display legend (default is False).
             xmin, xmax, ymin, ymax (float): Axis limits.
             xlabel, ylabel (str): Axis labels.
-            xscale, yscale (float): Scaling factors for axes.
-            xshift, yshift (float): Shifts for axes.
+            xshift, yshift (float): Added to all data of the subplot.
+            xscale, yscale (float): Factors for the shifted data.
+
+        A value ``x`` is drawn at ``(x + xshift) * xscale`` by every backend. That holds
+        for all numbers in data units, also limits and ticks; the numbers on the axes are
+        the drawn values. Bars stand at 0, so ``height`` and ``bottom`` are scaled only.
+        ``pie``, ``table``, the rows of ``gantt`` and ``flame_chart`` and the counts of
+        ``hist`` stay as they are.
         """
 
         self._title = title
@@ -1769,21 +1762,48 @@ class LinePlot:
             except AttributeError:
                 continue
 
-    def _shift_x(self, values):
-        """Apply ``xshift``/``xscale``; values pass through unchanged by default.
+    @property
+    def _move(self):
+        """The shift and scale of the data of this subplot."""
+        return Move(self._xshift, self._yshift, self._xscale, self._yscale)
 
-        Skipping the no-op arithmetic keeps non-numeric data, such as
-        datetimes or category labels, plottable.
-        """
-        if self._xshift == 0 and self._xscale == 1:
-            return values
-        return (values + self._xshift) * self._xscale
+    def _matplotlib_boxplot(self, ax, line):
+        kwargs = line["kwargs"]
+        horizontal = is_horizontal(kwargs)
+        axis = "y" if horizontal else "x"
+        before = getattr(ax.dataLim, f"interval{axis}").copy()
+        drawn = ax.boxplot(line["x"], **kwargs)
+        scale = abs(self._yscale if horizontal else self._xscale)
+        if scale == 1 or not kwargs.get("manage_ticks", True):
+            return
+        # Matplotlib leaves 0.5 beside the boxes, whose distance is the scale here
+        positions = np.asarray(kwargs["positions"], dtype=float)
+        for median, position in zip(drawn["medians"], positions, strict=True):
+            getattr(median.sticky_edges, axis)[:] = [
+                position - 0.5 * scale,
+                position + 0.5 * scale,
+            ]
+        room = max(0.5 * scale, np.max(kwargs["widths"]) / 2)
+        getattr(ax.dataLim, f"interval{axis}")[:] = (
+            min(before[0], positions.min() - room),
+            max(before[1], positions.max() + room),
+        )
 
-    def _shift_y(self, values):
-        """Apply ``yshift``/``yscale``; see :meth:`_shift_x`."""
-        if self._yshift == 0 and self._yscale == 1:
-            return values
-        return (values + self._yshift) * self._yscale
+    def _matplotlib_spy(self, ax, line):
+        kwargs = dict(line["kwargs"])
+        markers = (
+            kwargs.get("marker") is not None
+            or kwargs.get("markersize") is not None
+            or hasattr(line["matrix"], "tocoo")
+        )
+        extent = kwargs.pop("extent", None) if markers else None
+        drawn = ax.spy(line["matrix"], **kwargs)
+        if extent is not None:  # markers have no extent
+            move = self._move
+            x, y = drawn.get_data()
+            drawn.set_data(move.x.place(x), move.y.place(y))
+            ax.set_xlim(extent[:2])
+            ax.set_ylim(extent[2:])
 
     def plot_matplotlib(
         self,
@@ -1809,10 +1829,15 @@ class LinePlot:
 
             apply_axis_state(ax, self._import_axis_state, units=False)
         contour_sets = []
+        move = self._move
+        moved_transform = (
+            {} if move.is_identity else {"transform": move.transform() + ax.transData}
+        )
         for layer_name, layer_lines in self.layered_line_data.items():
             if layers is not None and layer_name not in layers:
                 continue
-            for line in layer_lines:
+            for given_line in layer_lines:
+                line = move.line(given_line)
                 artists_before = (
                     set(map(id, ax.get_children()))
                     if line.get("meta") is not None or "source_artist_id" in line
@@ -1822,8 +1847,8 @@ class LinePlot:
                     line["snapshot"].draw(ax, **line["kwargs"])
                 elif line["plot_type"] == "plot":
                     ax.plot(
-                        self._shift_x(line["x"]),
-                        self._shift_y(line["y"]),
+                        line["x"],
+                        line["y"],
                         **line["kwargs"],
                     )
                 elif line["plot_type"] == "scatter":
@@ -1834,28 +1859,28 @@ class LinePlot:
                         k: v for k, v in line["kwargs"].items() if k != "colorbar"
                     }
                     im = ax.scatter(
-                        self._shift_x(line["x"]),
-                        self._shift_y(line["y"]),
+                        line["x"],
+                        line["y"],
                         **scatter_kwargs,
                     )
                 elif line["plot_type"] == "bar":
                     ax.bar(
-                        self._shift_x(line["x"]),
-                        line["height"] * self._yscale,
+                        line["x"],
+                        line["height"],
                         **line["kwargs"],
                     )
                 elif line["plot_type"] == "barh":
                     ax.barh(
                         line["y"],
-                        line["width"] * self._xscale,
+                        line["width"],
                         **line["kwargs"],
                     )
                 elif line["plot_type"] == "hist":
                     ax.hist(line["x"], bins=line["bins"], **line["kwargs"])
                 elif line["plot_type"] == "step":
                     ax.step(
-                        self._shift_x(line["x"]),
-                        self._shift_y(line["y"]),
+                        line["x"],
+                        line["y"],
                         **line["kwargs"],
                     )
                 elif line["plot_type"] == "stairs":
@@ -1872,9 +1897,17 @@ class LinePlot:
                 elif line["plot_type"] == "stem":
                     ax.stem(line["x"], line["y"], **line["kwargs"])
                 elif line["plot_type"] == "stackplot":
-                    ax.stackplot(line["x"], *line["ys"], **line["kwargs"])
+                    base = line.get("base", 0)
+                    stack_kwargs = dict(line["kwargs"])
+                    if base != 0:
+                        stack_kwargs["transform"] = (
+                            Affine2D().translate(0, base) + ax.transData
+                        )
+                    areas = ax.stackplot(line["x"], *line["ys"], **stack_kwargs)
+                    if base != 0:
+                        areas[0].sticky_edges.y[:] = [base]
                 elif line["plot_type"] == "boxplot":
-                    ax.boxplot(line["x"], **line["kwargs"])
+                    self._matplotlib_boxplot(ax, line)
                 elif line["plot_type"] == "violinplot":
                     ax.violinplot(line["dataset"], **line["kwargs"])
                 elif line["plot_type"] == "eventplot":
@@ -1893,8 +1926,16 @@ class LinePlot:
                 elif line["plot_type"] == "matshow":
                     im = ax.matshow(line["data"], **_mpl_mappable_kwargs(line))
                 elif line["plot_type"] == "quiver":
+                    # Arrows with angles="uv" have their direction on the screen
+                    angles = line["kwargs"].get("angles")  # or an array
+                    follows_data = isinstance(angles, str) and angles == "xy"
+                    vectors = line if follows_data else given_line
                     ax.quiver(
-                        line["x"], line["y"], line["u"], line["v"], **line["kwargs"]
+                        line["x"],
+                        line["y"],
+                        vectors["u"],
+                        vectors["v"],
+                        **line["kwargs"],
                     )
                 elif line["plot_type"] == "triplot":
                     import matplotlib.tri as mtri
@@ -1939,13 +1980,13 @@ class LinePlot:
                         line["x"], line["y"], line["z"], **_mpl_mappable_kwargs(line)
                     )
                 elif line["plot_type"] == "spy":
-                    ax.spy(line["matrix"], **line["kwargs"])
+                    self._matplotlib_spy(ax, line)
                 elif line["plot_type"] == "table":
                     ax.table(cellText=line["cellText"], **line["kwargs"])
                 elif line["plot_type"] == "gantt":
                     tasks = line["tasks"]
-                    start_times = self._shift_x(line["start_times"])
-                    durations = line["durations"] * self._xscale
+                    start_times = line["start_times"]
+                    durations = line["durations"]
                     y_positions = np.arange(len(tasks))
                     ax.barh(y_positions, durations, left=start_times, **line["kwargs"])
                     ax.set_yticks(y_positions)
@@ -1953,7 +1994,7 @@ class LinePlot:
                 elif line["plot_type"] == "flame_chart":
                     labels = line["labels"]
                     parents = line["parents"]
-                    values = line["values"] * self._xscale
+                    values = line["values"]
                     start_times = line["start_times"]
 
                     # Calculate depth levels and positions
@@ -1962,7 +2003,7 @@ class LinePlot:
                     if start_times is None:
                         start_times = np.zeros(n)
                     else:
-                        start_times = self._shift_x(start_times)
+                        start_times = np.asarray(start_times)
 
                     # Calculate depths based on parent relationships
                     for i in range(n):
@@ -1984,6 +2025,7 @@ class LinePlot:
                         line["kwargs"], depths, n, css=False
                     )
 
+                    is_wide = _wide_frames(start_times, values)
                     for i in range(n):
                         color = frame_colors[i]
                         rect = mpatches.Rectangle(
@@ -1997,7 +2039,7 @@ class LinePlot:
                         ax.add_patch(rect)
 
                         # Add label if rectangle is wide enough
-                        if values[i] > 0.1 * (start_times.max() + values.max()):
+                        if is_wide[i]:
                             ax.text(
                                 start_times[i] + values[i] / 2,
                                 depths[i] + 0.45,
@@ -2014,46 +2056,26 @@ class LinePlot:
                     # patches do not autoscale the view; the subplot's own
                     # limits, if any, are applied afterwards
                     if n:
-                        ax.set_xlim(
-                            float(np.min(start_times)),
-                            float(np.max(start_times + values)),
-                        )
+                        ends = np.concatenate([start_times, start_times + values])
+                        ax.set_xlim(float(np.min(ends)), float(np.max(ends)))
                     ax.set_ylabel("Stack Depth")
                 elif line["plot_type"] == "fill_between":
                     ax.fill_between(
-                        self._shift_x(line["x"]),
-                        (
-                            line["y1"]
-                            if np.isscalar(line["y1"])
-                            else self._shift_y(line["y1"])
-                        ),
-                        (
-                            line["y2"]
-                            if np.isscalar(line["y2"])
-                            else self._shift_y(line["y2"])
-                        ),
+                        line["x"],
+                        line["y1"],
+                        line["y2"],
                         **line["kwargs"],
                     )
                 elif line["plot_type"] == "fill_betweenx":
-                    y = self._shift_y(line["y"])
-                    x1 = line["x1"]
-                    x2 = line["x2"]
-                    if np.isscalar(x1):
-                        x1 = np.full_like(y, x1, dtype=float)
-                    if np.isscalar(x2):
-                        x2 = np.full_like(y, x2, dtype=float)
                     ax.fill_betweenx(
-                        y,
-                        self._shift_x(np.asarray(x1)),
-                        self._shift_x(np.asarray(x2)),
-                        **line["kwargs"],
+                        line["y"], line["x1"], line["x2"], **line["kwargs"]
                     )
                 elif line["plot_type"] == "fill":
                     ax.fill(*line["args"], **line["kwargs"])
                 elif line["plot_type"] == "errorbar":
                     ax.errorbar(
-                        self._shift_x(line["x"]),
-                        self._shift_y(line["y"]),
+                        line["x"],
+                        line["y"],
                         yerr=line["yerr"],
                         xerr=line["xerr"],
                         **line["kwargs"],
@@ -2067,12 +2089,13 @@ class LinePlot:
                 elif line["plot_type"] == "axhspan":
                     ax.axhspan(line["ymin"], line["ymax"], **line["kwargs"])
                 elif line["plot_type"] == "arrow":
+                    # The width of the arrow is in data units too
                     ax.arrow(
-                        line["x"],
-                        line["y"],
-                        line["dx"],
-                        line["dy"],
-                        **line["kwargs"],
+                        given_line["x"],
+                        given_line["y"],
+                        given_line["dx"],
+                        given_line["dy"],
+                        **{**moved_transform, **line["kwargs"]},
                     )
                 elif line["plot_type"] == "axline":
                     ax.axline(
@@ -2107,6 +2130,8 @@ class LinePlot:
                     patch.set(
                         **{k: v for k, v in line["kwargs"].items() if k != "hovertext"}
                     )
+                    if moved_transform and not patch.is_transform_set():
+                        patch.set(**moved_transform)
                     ax.add_patch(patch)
                 elif line["plot_type"] == "colorbar" and line.get("span_figure"):
                     # Drawn by the Canvas once every subplot exists.
@@ -2172,21 +2197,34 @@ class LinePlot:
         if self._axis_settings:
             axis_settings = dict(self._axis_settings)
             axis_args = axis_settings.pop("args", ())
+            if axis_args and not isinstance(axis_args[0], (str, bool)):
+                xmin, xmax, ymin, ymax = axis_args[0]
+                axis_args = (
+                    [
+                        *map(move.x.place, (xmin, xmax)),
+                        *map(move.y.place, (ymin, ymax)),
+                    ],
+                    *axis_args[1:],
+                )
+            for name in axis_settings:
+                if name in ("xmin", "xmax", "ymin", "ymax"):
+                    axis = move.x if name[0] == "x" else move.y
+                    axis_settings[name] = axis.place(axis_settings[name])
             ax.axis(*axis_args, **axis_settings)
         # Both ends in one call: one end at a time can meet the other on the way
         if self.xmin is not None or self.xmax is not None:
-            ax.set_xlim(self.xmin, self.xmax)
+            ax.set_xlim(move.x.place(self.xmin), move.x.place(self.xmax))
         if self.ymin is not None or self.ymax is not None:
-            ax.set_ylim(self.ymin, self.ymax)
+            ax.set_ylim(move.y.place(self.ymin), move.y.place(self.ymax))
         if self._xticks is not None:
             ax.set_xticks(
-                self._xticks,
+                move.x.place(self._xticks),
                 labels=self._xticklabels,
                 **self._xtick_kwargs,
             )
         if self._yticks is not None:
             ax.set_yticks(
-                self._yticks,
+                move.y.place(self._yticks),
                 labels=self._yticklabels,
                 **self._ytick_kwargs,
             )
@@ -2289,8 +2327,8 @@ class LinePlot:
         if self._rasterization_zorder is not None:
             ax.set_rasterization_zorder(self._rasterization_zorder)
         if hasattr(self, "_import_axis_state"):
-            ax.set_xlim(self.xmin, self.xmax, auto=None)
-            ax.set_ylim(self.ymin, self.ymax, auto=None)
+            ax.set_xlim(move.x.place(self.xmin), move.x.place(self.xmax), auto=None)
+            ax.set_ylim(move.y.place(self.ymin), move.y.place(self.ymax), auto=None)
             # Explicit edits made through the neutral setters still win.
             if self._tick_params:
                 params = dict(self._tick_params)
@@ -2330,15 +2368,29 @@ class LinePlot:
     def _plotext_axis_scale(self, axis: str):
         return self._xaxis_scale if axis == "x" else self._yaxis_scale
 
-    def _plotext_axis_transform(self, values, axis: str):
+    def _place(self, values, axis: str):
+        """Data as drawn on an axis of a backend without a symlog scale."""
         array = np.asarray(values)
-        if axis == "x":
-            transformed = self._shift_x(array)
-        else:
-            transformed = self._shift_y(array)
         if self._plotext_axis_scale(axis) == "symlog":
-            return self._symlog_transform(transformed)
-        return transformed
+            return self._symlog_transform(array)
+        return array
+
+    def _place_x(self, values):
+        return self._place(values, "x")
+
+    def _place_y(self, values):
+        return self._place(values, "y")
+
+    def _place_scalar_x(self, value):
+        return float(self._place_x([value])[0])
+
+    def _place_scalar_y(self, value):
+        return float(self._place_y([value])[0])
+
+    # The same for settings and patches, which are not moved yet
+
+    def _plotext_axis_transform(self, values, axis: str):
+        return self._place(getattr(self._move, axis).place(np.asarray(values)), axis)
 
     def _transform_x(self, values):
         return self._plotext_axis_transform(values, "x")
@@ -2347,10 +2399,10 @@ class LinePlot:
         return self._plotext_axis_transform(values, "y")
 
     def _transform_scalar_x(self, value):
-        return float(np.asarray(self._transform_x([value]))[0])
+        return float(self._transform_x([value])[0])
 
     def _transform_scalar_y(self, value):
-        return float(np.asarray(self._transform_y([value]))[0])
+        return float(self._transform_y([value])[0])
 
     def _axis_ends(self, axis):
         """The limits set for the two ends of an axis, ``None`` for an end without one.
@@ -2415,13 +2467,12 @@ class LinePlot:
         if slope is not None:
             if {self._xaxis_scale, self._yaxis_scale} - {None, "linear"}:
                 raise TypeError("'slope' cannot be used with non-linear scales")
-            slope = slope * self._yscale / self._xscale
             if slope == 0:  # x can be a date here
-                y = self._transform_scalar_y(xy1[1])
+                y = self._place_scalar_y(xy1[1])
                 return dict(x0=0, x1=1, xref="x domain", y0=y, y1=y)
 
         points = [
-            [self._transform_scalar_x(x), self._transform_scalar_y(y)]
+            [self._place_scalar_x(x), self._place_scalar_y(y)]
             for x, y in ([xy1] if xy2 is None else [xy1, xy2])
         ]
         for point in points:
@@ -2545,12 +2596,14 @@ class LinePlot:
             )
 
     def _iter_layer_lines(self, layers=None):
+        """The entries of the layers with their data as drawn."""
+        move = self._move
         for layer_name in sorted(self.layered_line_data):
             layer_lines = self.layered_line_data[layer_name]
             if layers is not None and layer_name not in layers:
                 continue
             for line in layer_lines:
-                yield line
+                yield move.line(line)
 
     def plot_plotly(self, layers=None, allow_unsupported=False):
         if hasattr(self, "_import_projection"):
@@ -2613,22 +2666,25 @@ class LinePlot:
         unsupported_plot_types = {"matplotlib_artist"}
 
         def tx(values):
-            return self._transform_x(values)
+            return self._place_x(values)
 
         def ty(values):
-            return self._transform_y(values)
+            return self._place_y(values)
 
         def txs(value):
-            return self._transform_scalar_x(value)
+            return self._place_scalar_x(value)
 
         def tys(value):
-            return self._transform_scalar_y(value)
+            return self._place_scalar_y(value)
 
-        def set_image_direction(kwargs, inverted_x=False, inverted_y=None):
-            """Images set the direction of the axes; matrices have the first row on top."""
-            if inverted_y is None:
-                inverted_y = kwargs.get("origin", "upper") == "upper"
-            self._plotly_image_inverted = {"x": inverted_x, "y": inverted_y}
+        def image_place(kwargs, shape):
+            """The first pixel and the steps of an image, which sets the direction of the axes."""
+            left, right, bottom, top = image_extent(kwargs, shape)
+            self._plotly_image_inverted = {"x": left > right, "y": bottom > top}
+            if kwargs.get("origin", "upper") == "upper":
+                bottom, top = top, bottom  # the first row
+            dx, dy = (right - left) / shape[1], (top - bottom) / shape[0]
+            return dict(x0=left + dx / 2, y0=bottom + dy / 2, dx=dx, dy=dy)
 
         def plotly_color(value):
             if value is None:
@@ -2831,11 +2887,11 @@ class LinePlot:
                 kwargs = line["kwargs"]
                 base = kwargs.get("bottom")
                 if base is not None:
-                    base = np.asarray(base, dtype=float) * self._yscale
+                    base = np.asarray(base, dtype=float)
                     self._plotly_barmode_hint = "overlay"
                 trace = go.Bar(
                     x=tx(line["x"]),
-                    y=np.asarray(line["height"]) * self._yscale,
+                    y=np.asarray(line["height"]),
                     base=base,
                     width=kwargs.get("width", None),
                     orientation="v",
@@ -2850,11 +2906,11 @@ class LinePlot:
                 kwargs = line["kwargs"]
                 base = kwargs.get("left")
                 if base is not None:
-                    base = np.asarray(base, dtype=float) * self._xscale
+                    base = np.asarray(base, dtype=float)
                     self._plotly_barmode_hint = "overlay"
                 traces.append(
                     go.Bar(
-                        x=np.asarray(line["width"]) * self._xscale,
+                        x=np.asarray(line["width"]),
                         y=ty(line["y"]),
                         base=base,
                         width=kwargs.get("height", None),
@@ -2884,7 +2940,7 @@ class LinePlot:
                             xbins = dict(
                                 start=float(edges[0]),
                                 end=float(edges[-1]),
-                                size=float(spacing[0]) * self._xscale,
+                                size=float(spacing[0]),
                             )
                 traces.append(
                     go.Histogram(
@@ -2954,7 +3010,7 @@ class LinePlot:
                 for start, width in line["xranges"]:
                     traces.append(
                         go.Bar(
-                            x=[width * self._xscale],
+                            x=[width],
                             y=[line["yrange"][0] + line["yrange"][1] / 2],
                             base=[txs(start)],
                             orientation="h",
@@ -3017,7 +3073,7 @@ class LinePlot:
                 edges = np.vstack(
                     [np.zeros(heights.shape[1]), np.cumsum(heights, axis=0)]
                 )
-                edges = np.array([ty(edge) for edge in edges])
+                edges = np.array([ty(edge + line.get("base", 0)) for edge in edges])
                 if np.any(edges[0] != 0):  # the baseline is shifted
                     traces.append(
                         go.Scatter(
@@ -3049,14 +3105,14 @@ class LinePlot:
                     )
             elif plot_type == "boxplot":
                 kwargs = line["kwargs"]
-                horizontal = _is_horizontal(kwargs)
+                horizontal = is_horizontal(kwargs)
                 across, along = (ty, tx) if horizontal else (tx, ty)
-                datasets = _datasets(line["x"])
+                datasets = split_datasets(line["x"])
                 count = len(datasets)
-                positions = _positions(kwargs, count)
+                positions = box_positions(kwargs, count)
                 widths = kwargs.get("widths")
                 if widths is None:
-                    widths = np.clip(0.15 * np.ptp(positions), 0.15, 0.5)
+                    widths = box_widths(positions)
                 widths = np.broadcast_to(widths, count)
                 tick_labels = kwargs.get("tick_labels", kwargs.get("labels"))
                 if tick_labels is None:
@@ -3109,10 +3165,10 @@ class LinePlot:
                 from matplotlib.mlab import GaussianKDE
 
                 kwargs = line["kwargs"]
-                horizontal = _is_horizontal(kwargs)
+                horizontal = is_horizontal(kwargs)
                 across, along = (ty, tx) if horizontal else (tx, ty)
-                datasets = _datasets(line["dataset"])
-                positions = _positions(kwargs, len(datasets))
+                datasets = split_datasets(line["dataset"])
+                positions = box_positions(kwargs, len(datasets))
                 widths = np.broadcast_to(kwargs.get("widths", 0.5), len(datasets))
                 for values, position, width in zip(
                     datasets, positions, widths, strict=True
@@ -3265,8 +3321,10 @@ class LinePlot:
                 last_heatmap_idx = len(traces) - 1
             elif plot_type == "matshow":
                 kwargs = line["kwargs"]
-                traces.append(go.Heatmap(z=line["data"], **color_scale(kwargs)))
-                set_image_direction(kwargs)
+                place = image_place(kwargs, np.shape(line["data"]))
+                traces.append(
+                    go.Heatmap(z=line["data"], **place, **color_scale(kwargs))
+                )
                 last_heatmap_idx = len(traces) - 1
             elif plot_type == "quiver":
                 kwargs = line["kwargs"]
@@ -3310,9 +3368,9 @@ class LinePlot:
             elif plot_type == "spy":
                 kwargs = line["kwargs"]
                 matrix = np.asarray(line["matrix"])
-                set_image_direction(kwargs)
                 traces.append(
                     go.Heatmap(
+                        **image_place(kwargs, matrix.shape),
                         z=(matrix != 0).astype(int),
                         colorscale=kwargs.get(
                             "cmap", [[0, "rgba(0,0,0,0)"], [1, "black"]]
@@ -3526,7 +3584,7 @@ class LinePlot:
                 kwargs = line["kwargs"]
                 tasks = line["tasks"]
                 start_times = tx(line["start_times"])
-                durations = np.asarray(line["durations"]) * self._xscale
+                durations = np.asarray(line["durations"])
                 y_positions = list(range(len(tasks)))
                 self._plotly_barmode_hint = "overlay"
                 trace = go.Bar(
@@ -3545,7 +3603,7 @@ class LinePlot:
                 kwargs = line["kwargs"]
                 labels = line["labels"]
                 parents = line["parents"]
-                values = np.asarray(line["values"]) * self._xscale
+                values = np.asarray(line["values"])
                 start_times = line["start_times"]
 
                 # Calculate depths
@@ -3604,9 +3662,10 @@ class LinePlot:
                     )
                 )
 
+                is_wide = _wide_frames(start_times, values)
                 for i in range(n):
                     # Add text annotation if the frame is wide enough
-                    if values[i] > 0.1 * (start_times.max() + values.max()):
+                    if is_wide[i]:
                         annotations.append(
                             dict(
                                 x=float(start_times[i] + values[i] / 2),
@@ -3719,10 +3778,10 @@ class LinePlot:
                 error_width = None if capsize is None else float(capsize)
                 error_linewidth = kwargs.get("elinewidth", kwargs.get("capthick"))
 
-                def error_spec(values, scale):
+                def error_spec(values):
                     if values is None:
                         return None
-                    values = np.asarray(values) * abs(scale)
+                    values = np.asarray(values)
                     spec = dict(
                         type="data",
                         visible=True,
@@ -3760,8 +3819,8 @@ class LinePlot:
                         if marker is not None
                         else None
                     ),
-                    error_y=error_spec(yerr, self._yscale),
-                    error_x=error_spec(xerr, self._xscale),
+                    error_y=error_spec(yerr),
+                    error_x=error_spec(xerr),
                 )
                 traces.append(trace)
             elif plot_type in ("axhline", "axvline", "hlines", "vlines"):
@@ -4051,23 +4110,7 @@ class LinePlot:
             elif plot_type == "imshow":
                 kwargs = line["kwargs"]
                 data = np.ma.asarray(line["data"])
-                rows, cols = data.shape[:2]
-                origin = kwargs.get("origin", "upper")
-                extent = kwargs.get(
-                    "extent",
-                    (
-                        -0.5,
-                        cols - 0.5,
-                        rows - 0.5 if origin == "upper" else -0.5,
-                        -0.5 if origin == "upper" else rows - 0.5,
-                    ),
-                )
-                left, right, bottom, top = extent
-                set_image_direction(kwargs, left > right, bottom > top)
-                dx = (right - left) / cols
-                dy = ((bottom - top) if origin == "upper" else (top - bottom)) / rows
-                x0 = left + dx / 2
-                y0 = (top if origin == "upper" else bottom) + dy / 2
+                place = image_place(kwargs, data.shape)
                 if data.ndim == 3 or kwargs.get("norm") is not None:
                     from matplotlib.cm import ScalarMappable
 
@@ -4082,19 +4125,13 @@ class LinePlot:
                     trace = go.Image(
                         z=pixels,
                         colormodel="rgba",
-                        x0=x0,
-                        y0=y0,
-                        dx=dx,
-                        dy=dy,
+                        **place,
                         visible=kwargs.get("visible", True),
                     )
                 else:
                     trace = go.Heatmap(
                         z=data.astype(float).filled(np.nan),
-                        x0=x0,
-                        y0=y0,
-                        dx=dx,
-                        dy=dy,
+                        **place,
                         colorscale=_colormap_to_plotly_colorscale(
                             kwargs.get("cmap", "viridis")
                         ),
@@ -4131,8 +4168,8 @@ class LinePlot:
                     )
                 if not len(outline):
                     continue
-                x_points = [txs(x) for x in outline[:, 0]]
-                y_points = [tys(y) for y in outline[:, 1]]
+                x_points = self._transform_x(outline[:, 0]).tolist()
+                y_points = self._transform_y(outline[:, 1]).tolist()
 
                 def _patch_line_color():
                     return plotly_color(
@@ -4472,8 +4509,8 @@ class LinePlot:
         for line in self._iter_layer_lines(layers=layers):
             plot_type = line["plot_type"]
             if plot_type in {"plot", "scatter", "errorbar"}:
-                x = self._transform_x(line["x"])
-                y = self._transform_y(line["y"])
+                x = self._place_x(line["x"])
+                y = self._place_y(line["y"])
                 extend_x(x)
                 extend_y(y)
                 xerr = self._plotext_error_values(line.get("xerr"), len(x))
@@ -4487,44 +4524,34 @@ class LinePlot:
                     extend_y(y - yerr)
                     extend_y(y + yerr)
             elif plot_type == "bar":
-                extend_x(self._transform_x(line["x"]))
-                extend_y(np.asarray(line["height"]) * self._yscale)
-                extend_y([self._transform_scalar_y(0)])
+                extend_x(self._place_x(line["x"]))
+                extend_y(np.asarray(line["height"]))
+                extend_y([self._place_scalar_y(0)])
             elif plot_type == "fill_between":
-                extend_x(self._transform_x(line["x"]))
-                y1 = (
-                    line["y1"]
-                    if np.isscalar(line["y1"])
-                    else self._transform_y(line["y1"])
-                )
-                y2 = (
-                    self._transform_scalar_y(line["y2"])
-                    if np.isscalar(line["y2"])
-                    else self._transform_y(line["y2"])
-                )
-                extend_y(y1)
-                extend_y(y2)
+                extend_x(self._place_x(line["x"]))
+                extend_y(self._place_y(line["y1"]))
+                extend_y(self._place_y(line["y2"]))
             elif plot_type == "hlines":
-                extend_y(self._transform_y(line["y"]))
-                extend_x(self._transform_x(line["xmin"]))
-                extend_x(self._transform_x(line["xmax"]))
+                extend_y(self._place_y(line["y"]))
+                extend_x(self._place_x(line["xmin"]))
+                extend_x(self._place_x(line["xmax"]))
             elif plot_type == "vlines":
-                extend_x(self._transform_x(line["x"]))
-                extend_y(self._transform_y(line["ymin"]))
-                extend_y(self._transform_y(line["ymax"]))
+                extend_x(self._place_x(line["x"]))
+                extend_y(self._place_y(line["ymin"]))
+                extend_y(self._place_y(line["ymax"]))
             elif plot_type == "axhline":
-                extend_y([self._transform_scalar_y(line["y"])])
+                extend_y([self._place_scalar_y(line["y"])])
             elif plot_type == "axvline":
-                extend_x([self._transform_scalar_x(line["x"])])
+                extend_x([self._place_scalar_x(line["x"])])
             elif plot_type == "annotate":
-                extend_x([self._transform_scalar_x(line["xy"][0])])
-                extend_y([self._transform_scalar_y(line["xy"][1])])
+                extend_x([self._place_scalar_x(line["xy"][0])])
+                extend_y([self._place_scalar_y(line["xy"][1])])
                 if line["xytext"] is not None:
-                    extend_x([self._transform_scalar_x(line["xytext"][0])])
-                    extend_y([self._transform_scalar_y(line["xytext"][1])])
+                    extend_x([self._place_scalar_x(line["xytext"][0])])
+                    extend_y([self._place_scalar_y(line["xytext"][1])])
             elif plot_type == "text":
-                extend_x([self._transform_scalar_x(line["x"])])
-                extend_y([self._transform_scalar_y(line["y"])])
+                extend_x([self._place_scalar_x(line["x"])])
+                extend_y([self._place_scalar_y(line["y"])])
             elif plot_type == "imshow":
                 data = np.asarray(line["data"])
                 if data.ndim >= 2 and data.shape[0] and data.shape[1]:
@@ -4536,12 +4563,27 @@ class LinePlot:
                 extend_y(self._transform_y(patch_ys))
         return xs, ys
 
+    def _plotext_axis_limit(self, value, axis: str):
+        if value is None:
+            return None
+        if axis == "x":
+            return self._transform_scalar_x(value)
+        return self._transform_scalar_y(value)
+
     def _plotext_ranges(self, layers=None):
         xs, ys = self._plotext_bounds(layers=layers)
-        xmin = self._xmin if self._xmin is not None else (min(xs) if xs else None)
-        xmax = self._xmax if self._xmax is not None else (max(xs) if xs else None)
-        ymin = self._ymin if self._ymin is not None else (min(ys) if ys else None)
-        ymax = self._ymax if self._ymax is not None else (max(ys) if ys else None)
+        xmin = self._plotext_axis_limit(self._xmin, "x")
+        if xmin is None:
+            xmin = min(xs) if xs else None
+        xmax = self._plotext_axis_limit(self._xmax, "x")
+        if xmax is None:
+            xmax = max(xs) if xs else None
+        ymin = self._plotext_axis_limit(self._ymin, "y")
+        if ymin is None:
+            ymin = min(ys) if ys else None
+        ymax = self._plotext_axis_limit(self._ymax, "y")
+        if ymax is None:
+            ymax = max(ys) if ys else None
         return xmin, xmax, ymin, ymax
 
     def _plotext_format_tick(self, value):
@@ -4552,18 +4594,12 @@ class LinePlot:
             return str(int(value))
         return f"{value:.3g}"
 
-    def _plotext_axis_limit(self, value, axis: str):
-        if value is None:
-            return None
-        if axis == "x":
-            return self._transform_scalar_x(value)
-        return self._transform_scalar_y(value)
-
     def _plotext_symlog_ticks(self, axis: str, lower, upper, ticks=None, labels=None):
         if ticks is not None:
             positions = self._plotext_axis_transform(ticks, axis).tolist()
             if labels is None:
-                labels = [self._plotext_format_tick(tick) for tick in np.asarray(ticks)]
+                drawn = getattr(self._move, axis).place(np.asarray(ticks))
+                labels = [self._plotext_format_tick(tick) for tick in drawn]
             return positions, list(labels)
 
         if lower is None or upper is None:
@@ -4665,8 +4701,8 @@ class LinePlot:
             plot_type = line["plot_type"]
             kwargs = line["kwargs"]
             if plot_type == "plot":
-                x = self._transform_x(line["x"]).tolist()
-                y = self._transform_y(line["y"]).tolist()
+                x = self._place_x(line["x"]).tolist()
+                y = self._place_y(line["y"]).tolist()
                 plot_kwargs = self._plotext_plot_kwargs(kwargs)
                 if draws_no_line(kwargs.get("linestyle", "solid")):
                     ax.scatter(x, y, **plot_kwargs)
@@ -4674,27 +4710,29 @@ class LinePlot:
                     ax.plot(x, y, **plot_kwargs)
                 legend_entries.append((kwargs.get("label"), kwargs.get("color")))
             elif plot_type == "scatter":
-                x = self._transform_x(line["x"]).tolist()
-                y = self._transform_y(line["y"]).tolist()
+                x = self._place_x(line["x"]).tolist()
+                y = self._place_y(line["y"]).tolist()
                 scatter_kwargs = self._plotext_scatter_kwargs(kwargs)
                 ax.scatter(x, y, **scatter_kwargs)
                 legend_entries.append((kwargs.get("label"), kwargs.get("color")))
             elif plot_type == "bar":
-                transformed_heights = np.asarray(line["height"]) * self._yscale
+                transformed_heights = np.asarray(line["height"])
                 bar_kwargs = self._plotext_bar_kwargs(kwargs)
+                if "width" in bar_kwargs:  # a fraction of the distance of the bars
+                    bar_kwargs["width"] = bar_kwargs["width"] / abs(self._xscale)
                 if self._plotext_axis_scale("y") == "symlog":
                     transformed_heights = self._symlog_transform(transformed_heights)
                     bar_kwargs["minimum"] = 0.0
                 ax.bar(
-                    self._transform_x(line["x"]).tolist(),
+                    self._place_x(line["x"]).tolist(),
                     transformed_heights.tolist(),
                     **bar_kwargs,
                 )
                 legend_entries.append((kwargs.get("label"), kwargs.get("color")))
             elif plot_type == "gantt":
                 tasks = line["tasks"]
-                start_times = self._transform_x(line["start_times"]).tolist()
-                durations = (np.asarray(line["durations"]) * self._xscale).tolist()
+                start_times = self._place_x(line["start_times"]).tolist()
+                durations = (np.asarray(line["durations"])).tolist()
                 y_positions = list(range(len(tasks)))
                 gantt_kwargs = self._plotext_bar_kwargs(kwargs)
                 gantt_kwargs["orientation"] = "h"
@@ -4710,7 +4748,7 @@ class LinePlot:
             elif plot_type == "flame_chart":
                 labels = line["labels"]
                 parents = line["parents"]
-                values = (np.asarray(line["values"]) * self._xscale).tolist()
+                values = (np.asarray(line["values"])).tolist()
                 start_times = line["start_times"]
 
                 # Calculate depths
@@ -4719,7 +4757,7 @@ class LinePlot:
                 if start_times is None:
                     start_times = np.zeros(n).tolist()
                 else:
-                    start_times = self._transform_x(line["start_times"]).tolist()
+                    start_times = self._place_x(line["start_times"]).tolist()
 
                 for i in range(n):
                     if parents[i] is None:
@@ -4763,22 +4801,22 @@ class LinePlot:
 
                 legend_entries.append((kwargs.get("label"), kwargs.get("color")))
             elif plot_type == "fill_between":
-                x = self._transform_x(line["x"]).tolist()
-                y1 = self._transform_y(line["y1"]).tolist()
+                x = self._place_x(line["x"]).tolist()
+                y1 = self._place_y(line["y1"]).tolist()
                 plot_kwargs = self._plotext_plot_kwargs(kwargs)
                 if np.isscalar(line["y2"]):
                     plot_kwargs["filly"] = line["y2"]
                     ax.plot(x, y1, **plot_kwargs)
                 else:
-                    y2 = self._transform_y(line["y2"]).tolist()
+                    y2 = self._place_y(line["y2"]).tolist()
                     polygon_x = x + x[::-1]
                     polygon_y = y1 + y2[::-1]
                     plot_kwargs["fillx"] = "internal"
                     ax.plot(polygon_x, polygon_y, **plot_kwargs)
                 legend_entries.append((kwargs.get("label"), kwargs.get("color")))
             elif plot_type == "errorbar":
-                x = self._transform_x(line["x"]).tolist()
-                y = self._transform_y(line["y"]).tolist()
+                x = self._place_x(line["x"]).tolist()
+                y = self._place_y(line["y"]).tolist()
                 ax.error(
                     x,
                     y,
@@ -4798,8 +4836,8 @@ class LinePlot:
                 xmaxs = np.resize(xmaxs, count)
                 for y, xmin, xmax in zip(ys, xmins, xmaxs):
                     ax.plot(
-                        self._transform_x([xmin, xmax]).tolist(),
-                        [self._transform_scalar_y(y), self._transform_scalar_y(y)],
+                        self._place_x([xmin, xmax]).tolist(),
+                        [self._place_scalar_y(y), self._place_scalar_y(y)],
                         color=kwargs.get("color"),
                     )
             elif plot_type == "vlines":
@@ -4812,8 +4850,8 @@ class LinePlot:
                 ymaxs = np.resize(ymaxs, count)
                 for x, ymin, ymax in zip(xs, ymins, ymaxs):
                     ax.plot(
-                        [self._transform_scalar_x(x), self._transform_scalar_x(x)],
-                        self._transform_y([ymin, ymax]).tolist(),
+                        [self._place_scalar_x(x), self._place_scalar_x(x)],
+                        self._place_y([ymin, ymax]).tolist(),
                         color=kwargs.get("color"),
                     )
             elif plot_type == "annotate":
@@ -4821,10 +4859,10 @@ class LinePlot:
                     line["xytext"] if line["xytext"] is not None else line["xy"]
                 )
                 arrowprops = kwargs.get("arrowprops")
-                text_x = self._plotext_native(self._transform_scalar_x(text_x))
-                text_y = self._plotext_native(self._transform_scalar_y(text_y))
-                xy_x = self._plotext_native(self._transform_scalar_x(line["xy"][0]))
-                xy_y = self._plotext_native(self._transform_scalar_y(line["xy"][1]))
+                text_x = self._plotext_native(self._place_scalar_x(text_x))
+                text_y = self._plotext_native(self._place_scalar_y(text_y))
+                xy_x = self._plotext_native(self._place_scalar_x(line["xy"][0]))
+                xy_y = self._plotext_native(self._place_scalar_y(line["xy"][1]))
                 if arrowprops:
                     arrow_color = (
                         arrowprops.get("color")
@@ -4845,11 +4883,16 @@ class LinePlot:
             elif plot_type == "text":
                 ax.text(
                     line["s"],
-                    self._transform_scalar_x(line["x"]),
-                    self._transform_scalar_y(line["y"]),
+                    self._place_scalar_x(line["x"]),
+                    self._place_scalar_y(line["y"]),
                     **self._plotext_text_kwargs(kwargs),
                 )
             elif plot_type == "imshow":
+                if not self._move.is_identity:
+                    raise NotImplementedError(
+                        "plotext backend draws an image at its indices and cannot "
+                        "shift or scale it"
+                    )
                 unsupported = set(kwargs) - {"marker", "style", "fast"}
                 if unsupported:
                     unsupported_str = ", ".join(sorted(unsupported))
@@ -4877,12 +4920,12 @@ class LinePlot:
                 )
             elif plot_type == "axhline":
                 ax.horizontal_line(
-                    self._transform_scalar_y(line["y"]),
+                    self._place_scalar_y(line["y"]),
                     color=kwargs.get("color"),
                 )
             elif plot_type == "axvline":
                 ax.vertical_line(
-                    self._transform_scalar_x(line["x"]),
+                    self._place_scalar_x(line["x"]),
                     color=kwargs.get("color"),
                 )
             else:
