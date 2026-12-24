@@ -209,6 +209,22 @@ def bar_style(kwargs, count):
     return marker
 
 
+def dataset_style(kwargs, index):
+    """The colors and edges of one dataset of a histogram; a list has one value for each."""
+    style = {}
+    for names, is_single in (
+        (("color",), is_one_color),
+        (("facecolor", "facecolors"), is_one_color),
+        (("edgecolor", "edgecolors"), is_one_color),
+        (("linestyle", "linestyles"), is_one_linestyle),
+        (("linewidth", "linewidths"), np.isscalar),
+    ):
+        value = _given(kwargs, *names)
+        if value is not None:
+            style[names[0]] = per_item(value, index + 1, is_single)[index]
+    return style
+
+
 def points_style(kwargs, count, mapped=None):
     """Symbol, color and outline of the points of a scatter plot.
 
