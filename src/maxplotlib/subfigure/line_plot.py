@@ -2834,9 +2834,10 @@ class LinePlot:
                         f"{len(tick_labels)} tick labels for {count} boxes"
                     )
                 tick_axis = "y" if horizontal else "x"
-                self._plotly_box_ticks[tick_axis].extend(
-                    zip(across(positions).tolist(), tick_labels, strict=True)
-                )
+                if kwargs.get("manage_ticks", True):
+                    self._plotly_box_ticks[tick_axis].extend(
+                        zip(across(positions).tolist(), tick_labels, strict=True)
+                    )
                 whis = kwargs.get("whis")
                 for values, position, width in zip(
                     datasets, positions, widths, strict=True

@@ -236,3 +236,9 @@ def test_event_rows_keep_their_styles():
     assert [line.color for line in lines] == ["rgba(255,0,0,1.0)", "rgba(0,0,255,1.0)"]
     assert [line.width for line in lines] == [1, 3]
     assert all("px" in line.dash for line in lines)
+
+
+def test_manage_ticks_false_leaves_the_ticks_alone():
+    fig = _plotly(lambda ax: ax.boxplot([[1, 2], [3, 4]], manage_ticks=False))
+
+    assert fig.layout.xaxis.tickvals is None
