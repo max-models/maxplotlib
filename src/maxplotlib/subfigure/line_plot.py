@@ -11,6 +11,7 @@ from matplotlib.figure import Figure
 from matplotlib.transforms import Affine2D
 
 from maxplotlib.subfigure.areas import joined, polygons, regions_between
+from maxplotlib.subfigure.error_bars import draws_bars_only, error_bars
 from maxplotlib.subfigure.histogram import Histogram, hist_data
 from maxplotlib.subfigure.moved_data import (
     Move,
@@ -40,6 +41,7 @@ from maxplotlib.subfigure.plotly_styles import (
     stairs_outline,
     stem_styles,
 )
+from maxplotlib.subfigure.units import Units
 from maxplotlib.utils import xarray_support
 from maxplotlib.utils.plot_format import (
     apply_plot_format,
@@ -1516,8 +1518,14 @@ class LinePlot:
         yerr (array-like or scalar, optional): Y-axis error.
         xerr (array-like or scalar, optional): X-axis error.
         layer (int): Layer index.
-        **kwargs: Forwarded to the backend (e.g., color, fmt, capsize, label).
+        **kwargs: Forwarded to the backend (e.g., color, fmt, capsize, label). ``fmt`` is
+            a format string as in ``plot``, or ``"none"`` for the error bars alone; a
+            keyword wins over the same setting in it.
         """
+        if not draws_bars_only(kwargs):
+            fmt = kwargs.pop("fmt", None)
+            kwargs = {name: v for name, v in kwargs.items() if v is not None}
+            kwargs = apply_plot_format(fmt or None, kwargs)
         ld = {
             "x": np.array(x),
             "y": np.array(y),
@@ -2578,6 +2586,123 @@ class LinePlot:
         if axis in self._plotly_shared_limits:
             return self._plotly_shared_limits[axis]
         return self._own_plotly_limits(axis)
+
+    def _is_plotly_inverted(self, axis):
+        """Whether the values of a Plotly axis grow to the left or downwards."""
+        (first, last), inverted = self._plotly_limits(axis)
+        if first is not None and last is not None:
+            return first > last
+        return inverted
+
+    def _plotly_errorbar(self, line, index):
+        """The traces of ``errorbar``; ``index`` is the number of the first one.
+
+        Matplotlib ends the bar of a limit with an arrow head: a trace of its own.
+        """
+        kwargs = line["kwargs"]
+        bars = {}
+        for axis in ("x", "y"):
+            if line.get(f"{axis}err") is None:
+                continue
+            units = Units([line[axis]])
+            if units.are_dates or units.are_names:
+                raise NotImplementedError(
+                    f"Plotly cannot draw {axis}err between dates or names; use the "
+                    "matplotlib backend, or pass allow_unsupported=True to skip the "
+                    "plot for Plotly"
+                )
+            bar = bars[axis] = error_bars(line, axis)
+            if self._plotext_axis_scale(axis) == "symlog":  # lengths as drawn
+                values = np.asarray(line[axis], dtype=float)
+                here = self._place(values, axis)
+                bar.lower = here - self._place(values - bar.lower, axis)
+                bar.upper = self._place(values + bar.upper, axis) - here
+        has_arrows = any(
+            bar.lower_arrows.any() or bar.upper_arrows.any() for bar in bars.values()
+        )
+        label = kwargs.get("label")
+        bars_only = draws_bars_only(kwargs)
+        if (has_arrows or bars_only) and kwargs.get("color") is None:
+            # Plotly's next color has no name, which the other traces would need
+            kwargs = {**kwargs, "color": f"C{index}"}
+        ecolor = kwargs.get("ecolor")
+        ecolor = plotly_color(kwargs.get("color") if ecolor is None else ecolor)
+        widths = (kwargs.get(n) for n in ("elinewidth", "linewidth", "capthick"))
+        # Without ``capsize``, Matplotlib draws no caps and Plotly its own, which would hide
+        # the arrow heads
+        capsize = kwargs.get("capsize")
+        if capsize is None and has_arrows:
+            capsize = 0
+        style = dict(
+            color=ecolor,
+            thickness=next((width for width in widths if width is not None), None),
+            width=None if capsize is None else float(capsize),
+        )
+
+        def error_spec(bar):
+            sides = dict(array=bar.upper)
+            if not bar.is_symmetric:
+                sides.update(arrayminus=bar.lower, symmetric=False)
+            return dict(type="data", visible=True, **sides, **style)
+
+        places = dict(x=self._place_x(line["x"]), y=self._place_y(line["y"]))
+        in_legend = bool(label) and bool(self._legend)
+        traces = [
+            go.Scatter(
+                **places,
+                mode="none" if bars_only else line_mode(kwargs),
+                name=label or "",
+                legendgroup=(label or None) if has_arrows or bars_only else None,
+                showlegend=in_legend and not bars_only,
+                line=line_style(kwargs),
+                marker=None if bars_only else line_marker(kwargs),
+                opacity=kwargs.get("alpha"),
+                **{f"error_{axis}": error_spec(bar) for axis, bar in bars.items()},
+            )
+        ]
+        if bars_only and in_legend:  # where Plotly shows lines and markers only
+            symbol = "line-ns-open" if "y" in bars else "line-ew-open"
+            traces.append(
+                go.Scatter(
+                    x=[None],
+                    y=[None],
+                    mode="markers",
+                    marker=dict(symbol=symbol, color=ecolor, size=10),
+                    name=label,
+                    legendgroup=label,
+                    showlegend=True,
+                )
+            )
+        for axis, bar in bars.items():
+            symbols = ["triangle-left", "triangle-right"]
+            if axis == "y":
+                symbols = ["triangle-down", "triangle-up"]
+            if self._is_plotly_inverted(axis):
+                symbols.reverse()
+            for symbol, shown, side in (
+                (symbols[0], bar.lower_arrows, -bar.lower),
+                (symbols[1], bar.upper_arrows, bar.upper),
+            ):
+                if not shown.any():
+                    continue
+                # One place per point, as ``hover`` has one text per point
+                ends = places[axis].astype(float) + side
+                ends = {axis: np.where(shown, ends, np.nan)}
+                traces.append(
+                    go.Scatter(
+                        **{**places, **ends},
+                        mode="markers",
+                        marker=dict(
+                            symbol=symbol,
+                            color=ecolor,
+                            size=2 * capsize if capsize else 6,  # as Matplotlib
+                        ),
+                        opacity=kwargs.get("alpha"),
+                        legendgroup=label or None,
+                        showlegend=False,
+                    )
+                )
+        return traces
 
     def _axis_mode(self):
         """The mode set by ``axis()``, such as ``"equal"``, or ``None``."""
@@ -3725,55 +3850,11 @@ class LinePlot:
                     if not allow_unsupported:
                         raise
             elif plot_type == "errorbar":
-                kwargs = line["kwargs"]
-                x_vals = tx(line["x"])
-                y_vals = ty(line["y"])
-                yerr = line.get("yerr")
-                xerr = line.get("xerr")
-                if yerr is not None and np.isscalar(yerr):
-                    yerr = np.full(len(x_vals), float(yerr))
-                if xerr is not None and np.isscalar(xerr):
-                    xerr = np.full(len(x_vals), float(xerr))
-                # Matplotlib draws error-bar caps only when ``capsize`` is
-                # set; Plotly always draws them, sized by ``width``, so
-                # ``capsize`` is honored and a caller who omits it (wanting no
-                # caps) still gets Plotly's default rather than nothing.
-                capsize = kwargs.get("capsize")
-                error_width = None if capsize is None else float(capsize)
-                error_linewidth = kwargs.get("elinewidth", kwargs.get("capthick"))
-
-                def error_spec(values):
-                    if values is None:
-                        return None
-                    values = np.asarray(values)
-                    spec = dict(
-                        type="data",
-                        visible=True,
-                        width=error_width,
-                        thickness=error_linewidth,
-                        color=plotly_color(kwargs.get("ecolor", kwargs.get("color"))),
-                    )
-                    if values.ndim == 2:
-                        spec.update(
-                            array=values[1], arrayminus=values[0], symmetric=False
-                        )
-                    else:
-                        spec["array"] = values
-                    return spec
-
-                trace = go.Scatter(
-                    x=x_vals,
-                    y=y_vals,
-                    mode=line_mode(kwargs),
-                    name=kwargs.get("label", ""),
-                    showlegend=bool(kwargs.get("label")) and bool(self._legend),
-                    line=line_style(kwargs),
-                    marker=line_marker(kwargs),
-                    opacity=kwargs.get("alpha"),
-                    error_y=error_spec(yerr),
-                    error_x=error_spec(xerr),
-                )
-                traces.append(trace)
+                try:
+                    traces.extend(self._plotly_errorbar(line, len(traces)))
+                except NotImplementedError:
+                    if not allow_unsupported:
+                        raise
             elif plot_type in ("axhline", "axvline", "hlines", "vlines"):
                 kwargs = line["kwargs"]
                 if plot_type in ("hlines", "vlines"):
@@ -4232,12 +4313,10 @@ class LinePlot:
                 return str(fmt).format(x=value)
 
             padding = label_kwargs.get("padding", 0)
-            outwards = {}  # 1 when the values of an axis grow to the right or the top
-            for axis in ("x", "y"):
-                (first, last), inverted = self._plotly_limits(axis)
-                if first is not None and last is not None:
-                    inverted = first > last
-                outwards[axis] = -1 if inverted else 1
+            # 1 when the values of an axis grow to the right or the top
+            outwards = {
+                axis: -1 if self._is_plotly_inverted(axis) else 1 for axis in ("x", "y")
+            }
 
             for line in self._iter_layer_lines(layers=layers):
                 if line["plot_type"] == "bar":
@@ -4413,22 +4492,10 @@ class LinePlot:
         except (TypeError, ValueError):
             return None
 
-    def _plotext_error_values(self, error, count):
-        if error is None:
-            return None
-        values = np.asarray(error, dtype=float)
-        if values.ndim == 0:
-            # Plotext's error() interprets each value as the full bar width,
-            # while Matplotlib interprets it as the distance from the point
-            # to one end of a symmetric error bar.
-            return [float(values) * 2] * count
-        if values.ndim == 2 and values.shape[0] == 2:
-            # Matplotlib's asymmetric form is [lower, upper]. Plotext only
-            # accepts symmetric widths, so preserve the total extent.
-            values = values[0] + values[1]
-        else:
-            values = values * 2
-        return values.tolist()
+    def _plotext_errors(self, line, axis):
+        """The full width of each error bar, which Plotext draws around the point."""
+        bars = error_bars(line, axis)
+        return None if bars is None else bars.total.tolist()
 
     def _plotext_bounds(self, layers=None):
         xs = []
@@ -4451,8 +4518,8 @@ class LinePlot:
                 y = self._place_y(line["y"])
                 extend_x(x)
                 extend_y(y)
-                xerr = self._plotext_error_values(line.get("xerr"), len(x))
-                yerr = self._plotext_error_values(line.get("yerr"), len(y))
+                xerr = self._plotext_errors(line, "x")
+                yerr = self._plotext_errors(line, "y")
                 xerr = self._coerce_numeric_array(xerr)
                 yerr = self._coerce_numeric_array(yerr)
                 if xerr is not None:
@@ -4758,8 +4825,8 @@ class LinePlot:
                 ax.error(
                     x,
                     y,
-                    xerr=self._plotext_error_values(line["xerr"], len(x)),
-                    yerr=self._plotext_error_values(line["yerr"], len(y)),
+                    xerr=self._plotext_errors(line, "x"),
+                    yerr=self._plotext_errors(line, "y"),
                     color=kwargs.get("color"),
                     label=kwargs.get("label"),
                 )
