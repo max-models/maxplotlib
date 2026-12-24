@@ -255,14 +255,46 @@ def area_style(kwargs, index=0, *, color_wins=False):
     )
 
 
+def _is_filled(kwargs):
+    fill = kwargs.get("fill")
+    return fill is None or bool(fill)
+
+
+def error_style(kwargs, color):
+    """Color and widths of error bars; ``color`` is theirs without ``ecolor``."""
+    ecolor = _given(kwargs, "ecolor")
+    capsize = kwargs.get("capsize")
+    return dict(
+        color=plotly_color(color if ecolor is None else ecolor),
+        thickness=_given(kwargs, "elinewidth", "linewidth", "capthick"),
+        # Without ``capsize``, Matplotlib draws no caps and Plotly its own
+        width=None if capsize is None else float(capsize),
+    )
+
+
 def bar_style(kwargs, count):
     """The marker of a bar trace. ``color`` is for the inside; Plotly's bars have no dashes."""
     marker = dict(color=_colors(_given(kwargs, "facecolor", "color"), count))
     edge = _given(kwargs, "edgecolor", "edgecolors")
+    if not _is_filled(kwargs):
+        marker["color"] = TRANSPARENT
+        edge = "black" if edge is None else edge
     if edge is not None:  # else Matplotlib draws no edge, whatever its width
         width = _given(kwargs, "linewidth", "linewidths")
         marker["line"] = dict(color=_colors(edge, count), width=_widths(width, count))
     return marker
+
+
+def one_bar_style(marker, index):
+    """The part of the marker of a bar trace that is for the bar with this number."""
+    return {
+        name: one_bar_style(value, index)
+        if isinstance(value, dict)
+        else value[index]
+        if isinstance(value, list)
+        else value
+        for name, value in marker.items()
+    }
 
 
 def dataset_style(kwargs, index):
