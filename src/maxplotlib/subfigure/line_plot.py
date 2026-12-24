@@ -165,9 +165,10 @@ def _plotly_arrow(arrowprops, fontsize=None):
     for key in ("relpos",) if named else ("headlength", "shrink"):
         props.pop(key, None)
     color = props.pop("color", None)
+    # In Matplotlib, color wins over the long names, but the short ones win over it
     edge, face = (
-        [props.pop(key, None) for key in keys]
-        for keys in (("edgecolor", "ec"), ("facecolor", "fc"))
+        [props.pop(short, None), color, props.pop(long, None)]
+        for short, long in (("ec", "edgecolor"), ("fc", "facecolor"))
     )
     patch = FancyArrowPatch((0, 0), (1, 1), **props)
     style, linewidth = patch.get_arrowstyle(), patch.get_linewidth()
@@ -181,7 +182,7 @@ def _plotly_arrow(arrowprops, fontsize=None):
         if not named:
             width = 4 if old["width"] is None else old["width"]
             head_width = 12 if old["headwidth"] is None else old["headwidth"]
-        choices = [color, *face, patch.get_facecolor()]
+        choices = [*face, patch.get_facecolor()]
     else:
         name = getattr(style, "arrow", "")
         if not name or set(name.replace("<|", "").replace("|>", "")) & set("[]|"):
@@ -194,7 +195,7 @@ def _plotly_arrow(arrowprops, fontsize=None):
         )
         # Two sides drawn with the line
         width, head_width = linewidth, 2 * style.head_width * points + linewidth
-        choices = [color, *edge, patch.get_edgecolor()]
+        choices = [*edge, patch.get_edgecolor()]
     color = next(choice for choice in choices if choice is not None)
     if width <= 0 or (isinstance(color, str) and color.lower() == "none"):
         color = (0, 0, 0, 0)
