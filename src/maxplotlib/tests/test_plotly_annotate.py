@@ -195,9 +195,11 @@ COLORS = [
     {"edgecolor": (0, 1, 0), "facecolor": "tab:blue"},
     {"color": "red", "alpha": 0.5},
     {"alpha": 0.5},
+    {"color": "red", "ec": "blue", "fc": "green"},
 ]
 
 
+@pytest.mark.filterwarnings("ignore:Setting the 'color' property")
 @pytest.mark.parametrize("colors", COLORS, ids=str)
 @pytest.mark.parametrize("style", LINES)
 def test_a_line_arrow_has_the_heads_color_and_width_of_matplotlib(style, colors):
@@ -213,6 +215,7 @@ def test_a_line_arrow_has_the_heads_color_and_width_of_matplotlib(style, colors)
     assert note.startarrowsize == note.arrowsize
 
 
+@pytest.mark.filterwarnings("ignore:Setting the 'color' property")
 @pytest.mark.parametrize("colors", COLORS, ids=str)
 @pytest.mark.parametrize(
     "shape",
@@ -247,7 +250,7 @@ def test_the_head_grows_with_the_text(name, size):
 
 
 def test_a_css_color_that_matplotlib_refuses():
-    for props in ({"arrowstyle": "->"}, {}):
+    for props in ({"arrowstyle": "->"}, {}, {"alpha": 0.5}):
         note = _note(
             lambda ax: ax.annotate(
                 "t", (0, 0), (1, 1), arrowprops={**props, "color": "rgb(0,128,0)"}
