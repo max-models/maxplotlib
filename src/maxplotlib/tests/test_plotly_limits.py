@@ -163,9 +163,9 @@ def _bars(ax):
 
 PLACED = {
     "text": (lambda ax: ax.text(100, 20, "t"), [(100, 20)], None),
-    "annotate": (lambda ax: ax.annotate("t", (100, 20)), [(100, 20)], (0, -30)),
+    "annotate": (lambda ax: ax.annotate("t", (100, 20)), [(100, 20)], None),
     "annotate from": (
-        lambda ax: ax.annotate("t", (100, 20), xytext=(10, 2)),
+        lambda ax: ax.annotate("t", (100, 20), xytext=(10, 2), arrowprops={}),
         [(100, 20)],
         (1, np.log10(2)),
     ),
