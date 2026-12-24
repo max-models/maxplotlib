@@ -3113,6 +3113,21 @@ class Canvas:
                     col=col + 1,
                 )
 
+            for axis, update, set_by_user in (
+                ("x", fig.update_xaxes, (line_plot._xticks, line_plot._xticklabels)),
+                ("y", fig.update_yaxes, (line_plot._yticks, line_plot._yticklabels)),
+            ):
+                box_ticks = line_plot._plotly_box_ticks[axis]
+                if box_ticks and set_by_user == (None, None):
+                    positions, labels = zip(*box_ticks, strict=True)
+                    update(
+                        tickmode="array",
+                        tickvals=positions,
+                        ticktext=labels,
+                        row=row + 1,
+                        col=col + 1,
+                    )
+
             if line_plot._xticklabels is not None and line_plot._xticks is None:
                 fig.update_xaxes(
                     tickmode="array",

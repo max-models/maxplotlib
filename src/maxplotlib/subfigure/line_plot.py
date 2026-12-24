@@ -3,6 +3,7 @@ import re
 import matplotlib.pyplot as plt
 import numpy as np
 import plotly.graph_objects as go
+from matplotlib.cbook import boxplot_stats
 from matplotlib.colors import is_color_like
 
 from maxplotlib.utils import xarray_support
@@ -134,6 +135,36 @@ def _plotly_dash(linestyle, linewidth=None):
             scale = 1 if linewidth is None else float(linewidth)
             return ",".join(f"{float(length) * scale:g}px" for length in pattern)
     return "solid"
+
+
+def _datasets(values):
+    """The data of each box or violin, split as Matplotlib does.
+
+    A flat list or a 1-D array is one dataset, a 2-D array has one per column,
+    and a list of lists one per entry.
+    """
+    if isinstance(values, np.ndarray) and values.ndim == 2:
+        return [np.asarray(column, dtype=float) for column in values.T]
+    if len(values) and np.ndim(values[0]) > 0:
+        return [np.asarray(entry, dtype=float).reshape(-1) for entry in values]
+    return [np.asarray(values, dtype=float)]
+
+
+def _positions(kwargs, count):
+    """The places of boxes or violins, 1, 2, ... unless given."""
+    positions = kwargs.get("positions")
+    if positions is None:
+        return np.arange(1, count + 1)
+    if len(positions) != count:
+        raise ValueError(f"{len(positions)} positions for {count} datasets")
+    return np.asarray(positions)
+
+
+def _is_horizontal(kwargs):
+    """Whether boxes or violins lie along the x axis."""
+    if kwargs.get("vert") is not None:
+        return not kwargs["vert"]
+    return kwargs.get("orientation", "vertical") == "horizontal"
 
 
 def _per_line(values, count, is_single):
@@ -2336,6 +2367,9 @@ class LinePlot:
         # flame frames); Plotly's default "group" barmode would re-offset
         # those bars and undo the positioning the caller asked for.
         self._plotly_barmode_hint = None
+        # Positions and labels of the boxes on each axis, which name its ticks
+        # unless the user has set them.
+        self._plotly_box_ticks = {"x": [], "y": []}
         # Plotly shapes (unlike traces) don't participate in axis autorange,
         # so patches would otherwise be clipped or invisible unless the caller
         # sets explicit axis limits. Track each patch's bounding box here and
@@ -2783,39 +2817,118 @@ class LinePlot:
                     )
             elif plot_type == "boxplot":
                 kwargs = line["kwargs"]
-                datasets = (
-                    line["x"] if isinstance(line["x"], (list, tuple)) else [line["x"]]
-                )
-                for index, values in enumerate(datasets):
-                    showfliers = kwargs.get("showfliers", True)
-                    boxpoints = "outliers" if showfliers else False
+                horizontal = _is_horizontal(kwargs)
+                across, along = (ty, tx) if horizontal else (tx, ty)
+                datasets = _datasets(line["x"])
+                count = len(datasets)
+                positions = _positions(kwargs, count)
+                widths = kwargs.get("widths")
+                if widths is None:
+                    widths = np.clip(0.15 * np.ptp(positions), 0.15, 0.5)
+                widths = np.broadcast_to(widths, count)
+                tick_labels = kwargs.get("tick_labels", kwargs.get("labels"))
+                if tick_labels is None:
+                    tick_labels = [f"{position:g}" for position in positions]
+                elif len(tick_labels) != count:
+                    raise ValueError(
+                        f"{len(tick_labels)} tick labels for {count} boxes"
+                    )
+                tick_axis = "y" if horizontal else "x"
+                if kwargs.get("manage_ticks", True):
+                    self._plotly_box_ticks[tick_axis].extend(
+                        zip(across(positions).tolist(), tick_labels, strict=True)
+                    )
+                whis = kwargs.get("whis")
+                for values, position, width in zip(
+                    datasets, positions, widths, strict=True
+                ):
+                    if not values.size:
+                        continue
+                    # Matplotlib's own numbers: Plotly's quartiles follow
+                    # another rule, so it only gets to draw them.
+                    (stats,) = boxplot_stats(values, whis=1.5 if whis is None else whis)
+                    fliers = stats["fliers"] if kwargs.get("showfliers", True) else []
+                    place = across(np.array([position]))
+                    data = dict(
+                        q1=along(np.array([stats["q1"]])),
+                        median=along(np.array([stats["med"]])),
+                        q3=along(np.array([stats["q3"]])),
+                        lowerfence=along(np.array([stats["whislo"]])),
+                        upperfence=along(np.array([stats["whishi"]])),
+                    )
+                    if kwargs.get("showmeans"):
+                        data["mean"] = along(np.array([stats["mean"]]))
+                    if len(fliers):
+                        data["x" if horizontal else "y"] = [along(np.array(fliers))]
+                    data["y" if horizontal else "x"] = place
                     traces.append(
                         go.Box(
-                            y=values,
-                            name=str(index),
-                            boxpoints=boxpoints,
+                            **data,
+                            orientation="h" if horizontal else "v",
+                            width=width,
+                            boxpoints="all" if len(fliers) else False,
+                            jitter=0,
+                            pointpos=0,
+                            boxmean=True if kwargs.get("showmeans") else None,
                             showlegend=False,
                         )
                     )
             elif plot_type == "violinplot":
-                dataset = line["dataset"]
-                datasets = dataset if isinstance(dataset, (list, tuple)) else [dataset]
-                for index, values in enumerate(datasets):
+                from matplotlib.mlab import GaussianKDE
+
+                kwargs = line["kwargs"]
+                horizontal = _is_horizontal(kwargs)
+                across, along = (ty, tx) if horizontal else (tx, ty)
+                datasets = _datasets(line["dataset"])
+                positions = _positions(kwargs, len(datasets))
+                widths = np.broadcast_to(kwargs.get("widths", 0.5), len(datasets))
+                for values, position, width in zip(
+                    datasets, positions, widths, strict=True
+                ):
+                    if not values.size:
+                        continue
+                    values = along(values)
+                    bandwidth = None
+                    if np.ptp(values) > 0:
+                        kernel = GaussianKDE(values, kwargs.get("bw_method"))
+                        bandwidth = float(kernel.factor * np.std(values, ddof=1))
+                    places = across(np.full(values.shape, position))
                     traces.append(
-                        go.Violin(y=values, name=str(index), showlegend=False)
+                        go.Violin(
+                            x=values if horizontal else places,
+                            y=places if horizontal else values,
+                            orientation="h" if horizontal else "v",
+                            width=width,
+                            bandwidth=bandwidth,
+                            spanmode="hard",
+                            points=False,
+                            showlegend=False,
+                        )
                     )
             elif plot_type == "eventplot":
-                positions = line["positions"]
-                for row_index, row_positions in enumerate(np.atleast_1d(positions)):
-                    for position in np.atleast_1d(row_positions):
+                from matplotlib.figure import Figure
+
+                # Matplotlib resolves the rows, offsets, lengths and styles
+                for row in (
+                    Figure().subplots().eventplot(line["positions"], **line["kwargs"])
+                ):
+                    segments = row.get_segments()
+                    if not len(segments):
+                        continue
+                    style = dict(
+                        color=plotly_color(row.get_colors()[0]),
+                        width=float(row.get_linewidth()),
+                        dash=_plotly_dash(row.get_linestyle()[0]),
+                    )
+                    for (x0, y0), (x1, y1) in segments:
                         shapes.append(
                             dict(
                                 type="line",
-                                x0=txs(position),
-                                x1=txs(position),
-                                y0=row_index,
-                                y1=row_index + 0.8,
-                                line=dict(color="black"),
+                                x0=txs(x0),
+                                x1=txs(x1),
+                                y0=tys(y0),
+                                y1=tys(y1),
+                                line=style,
                             )
                         )
             elif plot_type == "contour":
