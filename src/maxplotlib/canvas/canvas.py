@@ -138,6 +138,154 @@ def _on_plotly_axes(item: dict, xref: str, yref: str) -> dict:
     return item
 
 
+def _add_plotly_objects(fig, subplot, shapes, annotations, xaxis, yaxis) -> None:
+    """Add the shapes and annotations of a subplot to its axes.
+
+    Plotly places annotations on a log axis by the logarithm, but shapes by the value.
+    """
+    xref, yref = (axis.plotly_name.replace("axis", "") for axis in (xaxis, yaxis))
+    for shape in shapes:
+        fig.add_shape(_on_plotly_axes(shape, xref, yref))
+    for annotation in annotations:
+        annotation = dict(annotation)
+        places = [
+            ("x", annotation.get("xref", "x")),
+            ("y", annotation.get("yref", "y")),
+        ]
+        places += [(key, annotation.get(f"{key}ref")) for key in ("ax", "ay")]
+        for key, ref in places:
+            if ref not in ("x", "y") or subplot._plotext_axis_scale(ref) != "log":
+                continue
+            if annotation[key] <= 0:
+                warnings.warn(
+                    f"{annotation.get('text') or 'an arrow'!r} is left out: its place "
+                    f"{annotation[key]} is not on a log axis",
+                    stacklevel=2,
+                )
+                break
+            annotation[key] = float(np.log10(annotation[key]))
+        else:
+            fig.add_annotation(_on_plotly_axes(annotation, xref, yref))
+
+
+def _plotly_range(limits, inverted: bool, log: bool) -> dict:
+    """The range of a Plotly axis between ``limits``, ``None`` for an end set by the data.
+
+    A single end is set by ``autorangeoptions``: plotly.js drops a ``range`` with one end
+    when it draws the figure again to make room for the tick labels.
+    """
+    if None not in limits:
+        inverted = limits[0] > limits[1]
+    ends = []
+    for limit in limits:
+        if log and limit is not None:
+            if limit <= 0:
+                warnings.warn(
+                    f"the limit {limit} is left out: it is not on a log axis",
+                    stacklevel=2,
+                )
+                limit = None
+            else:
+                limit = float(np.log10(limit))
+        ends.append(limit)
+    if None not in ends:
+        return dict(range=ends)
+    smallest, largest = reversed(ends) if inverted else ends
+    options = dict(minallowed=smallest, maxallowed=largest)
+    return dict(
+        autorange="reversed" if inverted else True,
+        autorangeoptions=None if ends == [None, None] else options,
+    )
+
+
+def _share_plotly_ranges(fig) -> None:
+    """Give axes that share their range the one set last, as in Matplotlib.
+
+    Plotly takes the range of the first axis, also when only another one has limits.
+    """
+    groups = {}
+    for axis in (*fig.select_xaxes(), *fig.select_yaxes()):
+        root = axis.matches or axis.plotly_name.replace("axis", "")
+        groups.setdefault(root, []).append(axis)
+    for axes in groups.values():
+        ranges = [
+            dict(
+                range=axis.range,
+                autorange=axis.autorange,
+                autorangeoptions=axis.autorangeoptions,
+            )
+            for axis in axes
+            if axis.range is not None or axis.autorange is not None
+        ]
+        if ranges:
+            for axis in axes:
+                axis.update(ranges[-1])
+
+
+def _set_plotly_axis(plotly_axis, subplot, axis: str) -> None:
+    """Give a Plotly axis the label, scale, limits and ticks a subplot has for it."""
+
+    def setting(name):
+        return getattr(subplot, name.replace("?", axis, 1))
+
+    log = subplot._plotext_axis_scale(axis) == "log"
+    plotly_axis.update(
+        title_text=setting("_?label") or None, showgrid=bool(subplot._grid)
+    )
+    if log:
+        plotly_axis.type = "log"
+
+    limits, inverted = subplot._plotly_limits(axis)
+    image_inverted = subplot._plotly_image_inverted[axis]
+    if image_inverted:
+        inverted = not inverted
+    if inverted or image_inverted is not None or limits != [None, None]:
+        plotly_axis.update(_plotly_range(limits, inverted, log))
+
+    # Custom ticks (positions + optional labels)
+    ticks, labels = setting("_?ticks"), setting("_?ticklabels")
+    box_ticks = subplot._plotly_box_ticks[axis]
+    if ticks is not None:
+        transform = setting("_transform_scalar_?")
+        plotly_axis.update(
+            tickmode="array",
+            tickvals=[transform(tick) for tick in ticks],
+            ticktext=labels,
+            tickangle=setting("_?tick_kwargs").get("rotation"),
+        )
+    elif labels is not None:
+        label_kwargs = setting("_?ticklabel_kwargs")
+        plotly_axis.update(
+            tickmode="array",
+            ticktext=labels,
+            tickangle=label_kwargs.get("rotation"),
+            tickfont={
+                key: label_kwargs[key]
+                for key in ("size", "color", "family")
+                if key in label_kwargs
+            },
+        )
+    elif box_ticks:
+        positions, names = zip(*box_ticks, strict=True)
+        plotly_axis.update(tickmode="array", tickvals=positions, ticktext=names)
+
+    # tick_params() is the neutral place to ask for rotated or restyled tick
+    # labels; translate the Matplotlib spelling into the Plotly axis properties.
+    tick_params = subplot._tick_params
+    if tick_params.get("axis", "both") in (axis, "both"):
+        rotation = tick_params.get("labelrotation", tick_params.get("rotation"))
+        for value, name in (
+            (rotation, "tickangle"),
+            (tick_params.get("labelsize"), "tickfont_size"),
+            (tick_params.get("labelcolor"), "tickfont_color"),
+            (tick_params.get("color"), "tickcolor"),
+            (tick_params.get("length"), "ticklen"),
+            (tick_params.get("width"), "tickwidth"),
+        ):
+            if value is not None:
+                plotly_axis.update({name: value})
+
+
 def _apply_matplotlib_customizations(fig, axes, customizations) -> None:
     """Apply declarative method calls to a Matplotlib figure and its axes."""
     if callable(customizations):
@@ -2979,7 +3127,11 @@ class Canvas:
 
         # Plot each subplot and propagate axis labels/scale
         legend_names = set()
+        barmode_hints = []
         for (row, col), line_plot in self._subplot_dict.items():
+            twin_subplot = self._twinx_subplots.get((row, col))
+            if twin_subplot is not None:
+                line_plot, twin_subplot = line_plot._plotly_with_twin(twin_subplot)
             traces, shapes, annotations = line_plot.plot_plotly(
                 layers=layers, allow_unsupported=allow_unsupported
             )
@@ -3000,12 +3152,13 @@ class Canvas:
                 else:
                     fig.add_trace(trace, row=row + 1, col=col + 1)
 
+            if line_plot._plotly_barmode_hint is not None:
+                barmode_hints.append(line_plot._plotly_barmode_hint)
+
             # A second y axis in an earlier subplot shifts the numbers of the later ones
             axes = fig.get_subplot(row + 1, col + 1)
-            xref = axes.xaxis.plotly_name.replace("axis", "")
-            yref = axes.yaxis.plotly_name.replace("axis", "")
+            _set_plotly_axis(axes.yaxis, line_plot, "y")
 
-            twin_subplot = self._twinx_subplots.get((row, col))
             if twin_subplot is not None:
                 twin_traces, twin_shapes, twin_annotations = twin_subplot.plot_plotly(
                     layers=layers, allow_unsupported=allow_unsupported
@@ -3020,202 +3173,39 @@ class Canvas:
                             col=col + 1,
                             secondary_y=True,
                         )
-                twin_axes = fig.get_subplot(row + 1, col + 1, secondary_y=True)
-                twin_yref = twin_axes.yaxis.plotly_name.replace("axis", "")
-                for shape in twin_shapes:
-                    fig.add_shape(_on_plotly_axes(shape, xref, twin_yref))
-                for annotation in twin_annotations:
-                    fig.add_annotation(_on_plotly_axes(annotation, xref, twin_yref))
+                twin_yaxis = fig.get_subplot(row + 1, col + 1, secondary_y=True).yaxis
+                # Plotly puts the ticks at the heights of the first axis' ticks by default
+                twin_yaxis.tickmode = "auto"
+                _set_plotly_axis(twin_yaxis, twin_subplot, "y")
+                if twin_subplot._is_axis_hidden():
+                    twin_yaxis.visible = False
+                _add_plotly_objects(
+                    fig,
+                    twin_subplot,
+                    twin_shapes,
+                    twin_annotations,
+                    axes.xaxis,
+                    twin_yaxis,
+                )
+                twin_image = twin_subplot._plotly_image_inverted["x"]
+                if twin_image is not None:
+                    line_plot._plotly_image_inverted["x"] = twin_image
 
-            for shape in shapes:
-                fig.add_shape(_on_plotly_axes(shape, xref, yref))
-            for annotation in annotations:
-                fig.add_annotation(_on_plotly_axes(annotation, xref, yref))
-
-            # Apply per-axis config in a row/col-safe way
-            xaxis_kwargs = dict(
-                title_text=line_plot._xlabel or None,
-                showgrid=bool(line_plot._grid),
-                row=row + 1,
-                col=col + 1,
+            _set_plotly_axis(axes.xaxis, line_plot, "x")
+            _add_plotly_objects(
+                fig, line_plot, shapes, annotations, axes.xaxis, axes.yaxis
             )
-            if line_plot._xaxis_scale == "log":
-                xaxis_kwargs["type"] = "log"
-            fig.update_xaxes(**xaxis_kwargs)
 
-            yaxis_kwargs = dict(
-                title_text=line_plot._ylabel or None,
-                showgrid=bool(line_plot._grid),
-                row=row + 1,
-                col=col + 1,
-            )
-            if line_plot._yaxis_scale == "log":
-                yaxis_kwargs["type"] = "log"
-            fig.update_yaxes(**yaxis_kwargs)
-
-            if twin_subplot is not None:
-                fig.update_yaxes(
-                    title_text=twin_subplot._ylabel or None,
-                    secondary_y=True,
-                    row=row + 1,
-                    col=col + 1,
-                )
-
-            # Axis limits
-            if line_plot._xmin is not None or line_plot._xmax is not None:
-                x_range = [line_plot._xmin, line_plot._xmax]
-                if x_range[0] is not None:
-                    x_range[0] = line_plot._transform_scalar_x(x_range[0])
-                if x_range[1] is not None:
-                    x_range[1] = line_plot._transform_scalar_x(x_range[1])
-                if (
-                    line_plot._xaxis_scale == "log"
-                    and x_range[0] is not None
-                    and x_range[1] is not None
-                    and x_range[0] > 0
-                    and x_range[1] > 0
-                ):
-                    x_range = [np.log10(x_range[0]), np.log10(x_range[1])]
-                fig.update_xaxes(
-                    range=x_range,
-                    row=row + 1,
-                    col=col + 1,
-                )
-            if line_plot._ymin is not None or line_plot._ymax is not None:
-                y_range = [line_plot._ymin, line_plot._ymax]
-                if y_range[0] is not None:
-                    y_range[0] = line_plot._transform_scalar_y(y_range[0])
-                if y_range[1] is not None:
-                    y_range[1] = line_plot._transform_scalar_y(y_range[1])
-                if (
-                    line_plot._yaxis_scale == "log"
-                    and y_range[0] is not None
-                    and y_range[1] is not None
-                    and y_range[0] > 0
-                    and y_range[1] > 0
-                ):
-                    y_range = [np.log10(y_range[0]), np.log10(y_range[1])]
-                fig.update_yaxes(
-                    range=y_range,
-                    row=row + 1,
-                    col=col + 1,
-                )
-
-            # Custom ticks (positions + optional labels)
-            if line_plot._xticks is not None:
-                tickvals = [line_plot._transform_scalar_x(v) for v in line_plot._xticks]
-                fig.update_xaxes(
-                    tickmode="array",
-                    tickvals=tickvals,
-                    ticktext=line_plot._xticklabels,
-                    tickangle=line_plot._xtick_kwargs.get("rotation"),
-                    row=row + 1,
-                    col=col + 1,
-                )
-            if line_plot._yticks is not None:
-                tickvals = [line_plot._transform_scalar_y(v) for v in line_plot._yticks]
-                fig.update_yaxes(
-                    tickmode="array",
-                    tickvals=tickvals,
-                    ticktext=line_plot._yticklabels,
-                    tickangle=line_plot._ytick_kwargs.get("rotation"),
-                    row=row + 1,
-                    col=col + 1,
-                )
-
-            for axis, update, set_by_user in (
-                ("x", fig.update_xaxes, (line_plot._xticks, line_plot._xticklabels)),
-                ("y", fig.update_yaxes, (line_plot._yticks, line_plot._yticklabels)),
-            ):
-                box_ticks = line_plot._plotly_box_ticks[axis]
-                if box_ticks and set_by_user == (None, None):
-                    positions, labels = zip(*box_ticks, strict=True)
-                    update(
-                        tickmode="array",
-                        tickvals=positions,
-                        ticktext=labels,
-                        row=row + 1,
-                        col=col + 1,
-                    )
-
-            if line_plot._xticklabels is not None and line_plot._xticks is None:
-                fig.update_xaxes(
-                    tickmode="array",
-                    ticktext=line_plot._xticklabels,
-                    tickangle=line_plot._xticklabel_kwargs.get("rotation"),
-                    tickfont={
-                        key: line_plot._xticklabel_kwargs[key]
-                        for key in ("size", "color", "family")
-                        if key in line_plot._xticklabel_kwargs
-                    },
-                    row=row + 1,
-                    col=col + 1,
-                )
-            if line_plot._yticklabels is not None and line_plot._yticks is None:
-                fig.update_yaxes(
-                    tickmode="array",
-                    ticktext=line_plot._yticklabels,
-                    tickangle=line_plot._yticklabel_kwargs.get("rotation"),
-                    tickfont={
-                        key: line_plot._yticklabel_kwargs[key]
-                        for key in ("size", "color", "family")
-                        if key in line_plot._yticklabel_kwargs
-                    },
-                    row=row + 1,
-                    col=col + 1,
-                )
-
-            # tick_params() is the neutral place to ask for rotated or
-            # restyled tick labels; translate the Matplotlib spelling into
-            # the Plotly axis properties.
-            tick_params = line_plot._tick_params
-            if tick_params:
-                axis = tick_params.get("axis", "both")
-                rotation = tick_params.get("labelrotation", tick_params.get("rotation"))
-                tickfont = {}
-                if tick_params.get("labelsize") is not None:
-                    tickfont["size"] = tick_params["labelsize"]
-                if tick_params.get("labelcolor") is not None:
-                    tickfont["color"] = tick_params["labelcolor"]
-                tick_kwargs = {}
-                if rotation is not None:
-                    tick_kwargs["tickangle"] = rotation
-                if tickfont:
-                    tick_kwargs["tickfont"] = tickfont
-                if tick_params.get("color") is not None:
-                    tick_kwargs["tickcolor"] = tick_params["color"]
-                if tick_params.get("length") is not None:
-                    tick_kwargs["ticklen"] = tick_params["length"]
-                if tick_params.get("width") is not None:
-                    tick_kwargs["tickwidth"] = tick_params["width"]
-                if tick_kwargs:
-                    if axis in ("x", "both"):
-                        fig.update_xaxes(row=row + 1, col=col + 1, **tick_kwargs)
-                    if axis in ("y", "both"):
-                        fig.update_yaxes(row=row + 1, col=col + 1, **tick_kwargs)
-
-            if line_plot._axis_settings:
-                axis_args = line_plot._axis_settings.get("args", ())
-                if axis_args and axis_args[0] == "off":
-                    fig.update_xaxes(visible=False, row=row + 1, col=col + 1)
-                    fig.update_yaxes(visible=False, row=row + 1, col=col + 1)
-                elif axis_args and axis_args[0] == "equal":
-                    fig.update_yaxes(scaleanchor=xref, row=row + 1, col=col + 1)
-                elif axis_args and len(axis_args[0]) == 4:
-                    xmin, xmax, ymin, ymax = axis_args[0]
-                    fig.update_xaxes(range=[xmin, xmax], row=row + 1, col=col + 1)
-                    fig.update_yaxes(range=[ymin, ymax], row=row + 1, col=col + 1)
-
-            # Aspect ratio
-            if line_plot._aspect == "equal":
-                fig.update_yaxes(scaleanchor=xref, row=row + 1, col=col + 1)
+            if line_plot._is_axis_hidden():
+                axes.xaxis.visible = axes.yaxis.visible = False
+            xref = axes.xaxis.plotly_name.replace("axis", "")
+            equal = line_plot._axis_mode() in ("equal", "scaled", "image")
+            if equal or line_plot._aspect == "equal":
+                axes.yaxis.scaleanchor = xref
             elif isinstance(line_plot._aspect, (int, float)):
-                fig.update_yaxes(
-                    scaleanchor=xref,
-                    scaleratio=float(line_plot._aspect),
-                    row=row + 1,
-                    col=col + 1,
-                )
+                axes.yaxis.update(scaleanchor=xref, scaleratio=float(line_plot._aspect))
+
+        _share_plotly_ranges(fig)
 
         # Update layout settings: tight margins, with room for the axis titles. A title needs a
         # standoff from its tick labels: with automargin (web figures) and no standoff, Plotly
@@ -3233,14 +3223,7 @@ class Canvas:
         fig.update_yaxes(title_standoff=8)
         barmode = self._barmode
         if barmode is None:
-            barmode = next(
-                (
-                    subplot._plotly_barmode_hint
-                    for subplot in self._subplot_dict.values()
-                    if getattr(subplot, "_plotly_barmode_hint", None) is not None
-                ),
-                None,
-            )
+            barmode = next(iter(barmode_hints), None)
         if barmode is not None:
             fig.update_layout(barmode=barmode)
         legend_kwargs = next(

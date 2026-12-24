@@ -1,3 +1,4 @@
+import copy
 import re
 
 import matplotlib.pyplot as plt
@@ -324,6 +325,9 @@ class LinePlot:
         self._clabel_kwargs: dict | None = None
         self._rasterization_zorder = None
         self._axis_settings: dict = {}
+        self._plotly_shared_x_limits = (
+            None  # set on the copies of a subplot with a twin
+        )
         self._autoscale_settings: dict | None = None
         self._autoscale_view_settings: dict | None = None
         self._relim_settings: dict | None = None
@@ -651,7 +655,10 @@ class LinePlot:
         )
 
     def bar_label(self, **kwargs):
-        """Add labels to bar containers in the Matplotlib backend."""
+        """Label the bars with their values.
+
+        ``kwargs`` are Matplotlib's; the Plotly backend uses ``fmt`` and ``padding``.
+        """
         self._bar_label_kwargs = dict(kwargs)
 
     def clabel(self, **kwargs):
@@ -1215,12 +1222,12 @@ class LinePlot:
         self._margins = {"args": args, **kwargs}
 
     def invert_xaxis(self):
-        """Invert the x-axis direction."""
-        self._invert_xaxis = True
+        """Invert the x-axis direction; a second call turns it back."""
+        self._invert_xaxis = not self._invert_xaxis
 
     def invert_yaxis(self):
-        """Invert the y-axis direction."""
-        self._invert_yaxis = True
+        """Invert the y-axis direction; a second call turns it back."""
+        self._invert_yaxis = not self._invert_yaxis
 
     def minorticks_on(self):
         """Enable minor ticks."""
@@ -2167,10 +2174,10 @@ class LinePlot:
             )
             if label:
                 secondary.set_ylabel(label)
-        if self._bar_label_kwargs:
+        if self._bar_label_kwargs is not None:
             for container in ax.containers:
                 ax.bar_label(container, **self._bar_label_kwargs)
-        if self._clabel_kwargs:
+        if self._clabel_kwargs is not None:
             for contour_set in contour_sets:
                 ax.clabel(contour_set, **self._clabel_kwargs)
         if self._rasterization_zorder is not None:
@@ -2239,19 +2246,73 @@ class LinePlot:
     def _transform_scalar_y(self, value):
         return float(np.asarray(self._transform_y([value]))[0])
 
+    def _axis_ends(self, axis):
+        """The limits set for the two ends of an axis, ``None`` for an end without one.
+
+        ``set_xlim`` and ``set_ylim`` go before ``axis()``, as in Matplotlib.
+        """
+        settings = self._axis_settings
+        ends = [None, None]
+        args = settings.get("args", ())
+        if args and not isinstance(args[0], (str, bool)):
+            xmin, xmax, ymin, ymax = args[0]
+            ends = [xmin, xmax] if axis == "x" else [ymin, ymax]
+        for index, name in enumerate((f"{axis}min", f"{axis}max")):
+            for value in (settings.get(name), getattr(self, f"_{name}")):
+                if value is not None:
+                    ends[index] = value
+        return ends
+
+    def _plotly_limits(self, axis, limits=(None, None), inverted=False):
+        """The values at the left and right (bottom and top) end of a Plotly axis.
+
+        ``limits`` and ``inverted`` are the state the settings of this subplot act on: that
+        of the other subplot for an x axis shared with a twin. Returns the values, ``None``
+        for an end Plotly finds from the data, and whether the axis was inverted, which only
+        an axis with such an end needs to know.
+        """
+        if axis == "x" and self._plotly_shared_x_limits is not None:
+            return self._plotly_shared_x_limits
+        transform = getattr(self, f"_transform_scalar_{axis}")
+        limits = [
+            old if new is None else transform(new)
+            for old, new in zip(limits, self._axis_ends(axis), strict=True)
+        ]
+        if getattr(self, f"_invert_{axis}axis"):
+            limits.reverse()
+            inverted = not inverted
+        return limits, inverted
+
+    def _axis_mode(self):
+        """The mode set by ``axis()``, such as ``"equal"``, or ``None``."""
+        mode = next(iter(self._axis_settings.get("args", ())), None)
+        return mode if isinstance(mode, (str, bool)) else None
+
+    def _is_axis_hidden(self):
+        return self._axis_off or self._axis_mode() in ("off", False)
+
+    def _plotly_with_twin(self, twin):
+        """Copies of this subplot and its twin that agree on the x axis they share."""
+        first, twin = copy.copy(self), copy.copy(twin)
+        scale = twin._xaxis_scale or first._xaxis_scale
+        first._xaxis_scale = twin._xaxis_scale = scale
+        limits = twin._plotly_limits("x", *first._plotly_limits("x"))
+        first._plotly_shared_x_limits = twin._plotly_shared_x_limits = limits
+        return first, twin
+
     def _plotly_domain_values(self, axis, fractions):
         """Return the data values at fractions of an axis with explicit limits.
 
         ``None`` without both limits: only Plotly knows the range then.
         """
-        limits = getattr(self, f"_{axis}min"), getattr(self, f"_{axis}max")
-        if None in limits:
+        (first, last), _ = self._plotly_limits(axis)
+        if first is None or last is None:
             return None
-        transform = getattr(self, f"_transform_scalar_{axis}")
-        low, high = (transform(limit) for limit in limits)
-        if self._plotext_axis_scale(axis) == "log" and low > 0 and high > 0:
-            return [low * (high / low) ** fraction for fraction in fractions]
-        return [low + (high - low) * fraction for fraction in fractions]
+        if self._plotext_axis_scale(axis) == "log":
+            if first <= 0 or last <= 0:
+                return None
+            return [first * (last / first) ** fraction for fraction in fractions]
+        return [first + (last - first) * fraction for fraction in fractions]
 
     def _plotly_shape_corners(self, shape):
         """Return the polygon outline of a rectangular shape, if hoverable.
@@ -2383,6 +2444,8 @@ class LinePlot:
         # Positions and labels of the boxes on each axis, which name its ticks
         # unless the user has set them.
         self._plotly_box_ticks = {"x": [], "y": []}
+        # Whether the last image runs from right to left and from top to bottom.
+        self._plotly_image_inverted = {"x": None, "y": None}
         # Plotly shapes (unlike traces) don't participate in axis autorange,
         # so patches would otherwise be clipped or invisible unless the caller
         # sets explicit axis limits. Track each patch's bounding box here and
@@ -2410,6 +2473,12 @@ class LinePlot:
 
         def tys(value):
             return self._transform_scalar_y(value)
+
+        def set_image_direction(kwargs, inverted_x=False, inverted_y=None):
+            """Images set the direction of the axes; matrices have the first row on top."""
+            if inverted_y is None:
+                inverted_y = kwargs.get("origin", "upper") == "upper"
+            self._plotly_image_inverted = {"x": inverted_x, "y": inverted_y}
 
         def plotly_color(value):
             if value is None:
@@ -2947,7 +3016,7 @@ class LinePlot:
             elif plot_type == "contour":
                 kwargs = line["kwargs"]
                 contours = dict(coloring="lines")
-                if self._clabel_kwargs:
+                if self._clabel_kwargs is not None:
                     contours["showlabels"] = True
                     contours["labelfont"] = {
                         "size": self._clabel_kwargs.get(
@@ -2974,7 +3043,7 @@ class LinePlot:
             elif plot_type == "contourf":
                 kwargs = line["kwargs"]
                 contours = {}
-                if self._clabel_kwargs:
+                if self._clabel_kwargs is not None:
                     contours["showlabels"] = True
                     contours["labelfont"] = {
                         "size": self._clabel_kwargs.get(
@@ -3047,6 +3116,7 @@ class LinePlot:
             elif plot_type == "matshow":
                 kwargs = line["kwargs"]
                 traces.append(go.Heatmap(z=line["data"], **color_scale(kwargs)))
+                set_image_direction(kwargs)
                 last_heatmap_idx = len(traces) - 1
             elif plot_type == "quiver":
                 kwargs = line["kwargs"]
@@ -3090,6 +3160,7 @@ class LinePlot:
             elif plot_type == "spy":
                 kwargs = line["kwargs"]
                 matrix = np.asarray(line["matrix"])
+                set_image_direction(kwargs)
                 traces.append(
                     go.Heatmap(
                         z=(matrix != 0).astype(int),
@@ -3826,6 +3897,7 @@ class LinePlot:
                     ),
                 )
                 left, right, bottom, top = extent
+                set_image_direction(kwargs, left > right, bottom > top)
                 dx = (right - left) / cols
                 dy = ((bottom - top) if origin == "upper" else (top - bottom)) / rows
                 x0 = left + dx / 2
@@ -4101,9 +4173,12 @@ class LinePlot:
                 )
             )
 
-        if self._bar_label_kwargs:
+        if self._bar_label_kwargs is not None:
             label_kwargs = self._bar_label_kwargs
-            fmt = label_kwargs.get("fmt", "{x}")
+            fmt = label_kwargs.get("fmt", "%g")
+
+            def place(transform, value):  # a number, or the name of a category
+                return np.asarray(transform([value])).tolist()[0]
 
             def format_bar_label(value):
                 if callable(fmt):
@@ -4126,10 +4201,11 @@ class LinePlot:
                         edge = base + height
                         annotations.append(
                             dict(
-                                x=txs(x_value),
+                                x=place(tx, x_value),
                                 y=tys(edge),
                                 text=format_bar_label(height),
                                 showarrow=False,
+                                yanchor="top" if height < 0 else "bottom",
                                 yshift=label_kwargs.get("padding", 0),
                             )
                         )
@@ -4147,9 +4223,10 @@ class LinePlot:
                         annotations.append(
                             dict(
                                 x=txs(edge),
-                                y=tys(y_value),
+                                y=place(ty, y_value),
                                 text=format_bar_label(width),
                                 showarrow=False,
+                                xanchor="right" if width < 0 else "left",
                                 xshift=label_kwargs.get("padding", 0),
                             )
                         )
