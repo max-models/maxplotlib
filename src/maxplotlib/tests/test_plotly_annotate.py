@@ -9,6 +9,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 import pytest  # noqa: E402
+from matplotlib.colors import to_rgba  # noqa: E402
 
 from maxplotlib import Canvas  # noqa: E402
 
@@ -148,3 +149,132 @@ def test_a_web_figure_keeps_the_text_without_an_arrow():
 
     (note,) = json.loads(canvas.to_json())["layout"]["annotations"]
     assert (note["text"], note["showarrow"], note["xanchor"]) == ("t", False, "left")
+
+
+# --- arrow styles -------------------------------------------------------------------
+
+
+def _arrow(arrowprops, **kwargs):
+    """The Plotly annotation and Matplotlib's arrow for the same ``annotate``."""
+
+    def draw(ax):
+        return ax.annotate("t", (0, 0), (1, 1), arrowprops=arrowprops, **kwargs)
+
+    note = _note(draw)
+    fig, ax = plt.subplots()
+    patch = draw(ax).arrow_patch
+    fig.canvas.draw()
+    return note, patch
+
+
+def _rgba(color):
+    """A Plotly color as Matplotlib's numbers."""
+    if color.startswith("rgb"):
+        red, green, blue, *alpha = map(
+            float, color[color.index("(") + 1 : -1].split(",")
+        )
+        return (red / 255, green / 255, blue / 255, *(alpha or [1]))
+    return to_rgba(color)
+
+
+LINES = {
+    "-": "none",
+    "->": "end",
+    "<-": "start",
+    "<->": "end+start",
+    "-|>": "end",
+    "<|-": "start",
+    "<|-|>": "end+start",
+    "->,head_width=1": "end",
+}
+COLORS = [
+    {},
+    {"color": "red"},
+    {"color": "C1", "lw": 3},
+    {"ec": "red", "fc": "blue", "linewidth": 2},
+    {"edgecolor": (0, 1, 0), "facecolor": "tab:blue"},
+    {"color": "red", "alpha": 0.5},
+    {"alpha": 0.5},
+]
+
+
+@pytest.mark.parametrize("colors", COLORS, ids=str)
+@pytest.mark.parametrize("style", LINES)
+def test_a_line_arrow_has_the_heads_color_and_width_of_matplotlib(style, colors):
+    note, patch = _arrow({"arrowstyle": style, **colors})
+
+    assert note.arrowside == LINES[style]
+    assert _rgba(note.arrowcolor) == pytest.approx(patch.get_edgecolor(), abs=0.01)
+    assert note.arrowwidth == patch.get_linewidth()
+    # Plotly's heads are 5 line widths wide
+    head = 2 * patch.get_arrowstyle().head_width * patch.get_mutation_scale()
+    width = 5 * note.arrowsize * note.arrowwidth
+    assert width == pytest.approx(max(head + note.arrowwidth, 1.5 * note.arrowwidth))
+    assert note.startarrowsize == note.arrowsize
+
+
+@pytest.mark.parametrize("colors", COLORS, ids=str)
+@pytest.mark.parametrize(
+    "shape",
+    [
+        {},
+        {"width": 2, "headwidth": 8, "headlength": 5, "shrink": 0.05},
+        {"arrowstyle": "simple"},
+        {"arrowstyle": "simple,tail_width=1,head_width=3"},
+        {"arrowstyle": "fancy", "mutation_scale": 20},
+    ],
+    ids=str,
+)
+def test_an_area_arrow_has_the_color_and_width_of_matplotlib(shape, colors):
+    note, patch = _arrow({**shape, **colors})
+
+    style, scale = patch.get_arrowstyle(), patch.get_mutation_scale()
+    assert note.arrowside == "end"
+    assert _rgba(note.arrowcolor) == pytest.approx(patch.get_facecolor(), abs=0.01)
+    assert note.arrowwidth == pytest.approx(style.tail_width * scale)
+    width = 5 * note.arrowsize * note.arrowwidth
+    # Plotly has no smaller heads
+    assert width == pytest.approx(max(style.head_width * scale, 1.5 * note.arrowwidth))
+
+
+@pytest.mark.parametrize(
+    ("name", "size"), [("fontsize", 20), ("size", 20), ("size", "large")]
+)
+def test_the_head_grows_with_the_text(name, size):
+    note, patch = _arrow({"arrowstyle": "->"}, **{name: size})
+    head = 0.4 * patch.get_mutation_scale() + 1
+    assert 5 * note.arrowsize == pytest.approx(head)
+
+
+def test_a_css_color_that_matplotlib_refuses():
+    for props in ({"arrowstyle": "->"}, {}):
+        note = _note(
+            lambda ax: ax.annotate(
+                "t", (0, 0), (1, 1), arrowprops={**props, "color": "rgb(0,128,0)"}
+            )
+        )
+        assert note.arrowcolor == "rgb(0,128,0)"
+
+
+@pytest.mark.parametrize("nothing", [{"lw": 0}, {"color": "none"}])
+def test_an_arrow_without_a_line_is_not_seen(nothing):
+    note, _ = _arrow({"arrowstyle": "->", **nothing})
+    assert _rgba(note.arrowcolor)[3] == 0
+
+
+@pytest.mark.parametrize("style", ["]-[", "|-|", "]->", "<-[", "wedge"])
+def test_brackets_and_wedges_are_refused(style):
+    with pytest.raises(NotImplementedError, match="arrow style"):
+        _arrow({"arrowstyle": style})
+
+
+def test_unknown_options_are_refused_as_by_matplotlib():
+    with pytest.raises(AttributeError, match="nonsense"):
+        _arrow({"nonsense": 1})
+
+
+def test_the_options_of_the_caller_stay_as_they_are():
+    props = {"arrowstyle": "->", "color": "red", "relpos": (0, 0)}
+    before = dict(props)
+    _arrow(props, textcoords="data")
+    assert props == before
