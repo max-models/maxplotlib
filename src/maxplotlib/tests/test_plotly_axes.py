@@ -68,12 +68,16 @@ DRAWN = {
     ),
 }
 
+# the arrows whose tail is a point of the data; every other object has no such tail
+DATA_TAILS = {"arrow", "quiver", "annotate from"}
+
 
 def _objects(fig):
     return [*fig.layout.shapes, *fig.layout.annotations]
 
 
-def _assert_on_axes_of(fig, trace_name, domains):
+def _assert_on_axes_of(fig, trace_name, method):
+    _, domains = DRAWN[method]
     (trace,) = [trace for trace in fig.data if trace.name == trace_name]
     axes = trace.xaxis or "x", trace.yaxis or "y"
     expected = tuple(f"{a} {d}".strip() for a, d in zip(axes, domains, strict=True))
@@ -81,8 +85,8 @@ def _assert_on_axes_of(fig, trace_name, domains):
     assert objects
     for item in objects:
         assert (item.xref, item.yref) == expected
-        if getattr(item, "axref", None) is not None:
-            assert (item.axref, item.ayref) == axes
+        tail = getattr(item, "axref", None), getattr(item, "ayref", None)
+        assert tail == (axes if method in DATA_TAILS else (None, None))
 
 
 def _grid(**subplots):
@@ -97,43 +101,43 @@ def _grid(**subplots):
 @pytest.mark.parametrize("cell", CELLS, ids=str)
 @pytest.mark.parametrize("method", DRAWN)
 def test_objects_lie_on_the_axes_of_their_cell(method, cell):
-    draw, domains = DRAWN[method]
+    draw, _ = DRAWN[method]
     canvas, axes = _grid()
     draw(axes[cell])
 
-    _assert_on_axes_of(canvas.get_plotly_fig(), f"trace {cell}", domains)
+    _assert_on_axes_of(canvas.get_plotly_fig(), f"trace {cell}", method)
 
 
 @pytest.mark.parametrize("cell", CELLS, ids=str)
 @pytest.mark.parametrize("method", DRAWN)
 def test_a_twin_in_the_first_cell_does_not_move_the_objects(method, cell):
-    draw, domains = DRAWN[method]
+    draw, _ = DRAWN[method]
     canvas, axes = _grid()
     canvas.twinx(0, 0).plot([0, 1], [0, 100], label="twin")
     draw(axes[cell])
 
-    _assert_on_axes_of(canvas.get_plotly_fig(), f"trace {cell}", domains)
+    _assert_on_axes_of(canvas.get_plotly_fig(), f"trace {cell}", method)
 
 
 @pytest.mark.parametrize("cell", [(0, 0), (1, 1)], ids=str)
 @pytest.mark.parametrize("method", DRAWN)
 def test_objects_of_a_twin_lie_on_its_own_axis(method, cell):
-    draw, domains = DRAWN[method]
+    draw, _ = DRAWN[method]
     canvas, _ = _grid()
     twin = canvas.twinx(*cell)
     twin.plot([0, 1], [0, 100], label="twin")
     draw(twin)
 
-    _assert_on_axes_of(canvas.get_plotly_fig(), "twin", domains)
+    _assert_on_axes_of(canvas.get_plotly_fig(), "twin", method)
 
 
 @pytest.mark.parametrize("method", DRAWN)
 def test_shared_axes_keep_the_objects_in_their_cell(method):
-    draw, domains = DRAWN[method]
+    draw, _ = DRAWN[method]
     canvas, axes = _grid(sharex=True, sharey=True)
     draw(axes[1, 0])
 
-    _assert_on_axes_of(canvas.get_plotly_fig(), "trace (1, 0)", domains)
+    _assert_on_axes_of(canvas.get_plotly_fig(), "trace (1, 0)", method)
 
 
 @pytest.mark.parametrize("first", ["pie", "empty"])
@@ -145,7 +149,7 @@ def test_a_first_cell_without_a_trace_on_axes(first):
     ax.plot([0, 1], [0, 1], label="trace")
     ax.arrow(0, 0, 1, 1)
 
-    _assert_on_axes_of(canvas.get_plotly_fig(), "trace", ("", ""))
+    _assert_on_axes_of(canvas.get_plotly_fig(), "trace", "arrow")
 
 
 @pytest.mark.parametrize("twin", [False, True])
@@ -233,23 +237,27 @@ def test_equal_axes_after_a_twin_refer_to_their_own_x_axis():
     axes[0, 1].set_aspect("equal")
 
     fig = canvas.get_plotly_fig()
-    y_axis = fig.get_subplot(1, 2).yaxis
-    assert (y_axis.plotly_name, y_axis.scaleanchor) == ("yaxis3", "x2")
+    (trace,) = [trace for trace in fig.data if trace.name == "trace (0, 1)"]
+    y_axis = fig.layout[trace.yaxis.replace("y", "yaxis")]
+    assert y_axis.scaleanchor == trace.xaxis
 
 
 def test_web_figures_keep_the_references():
     canvas, axes = _grid()
-    canvas.twinx(0, 0).axhline(3)
+    twin = canvas.twinx(0, 0)
+    twin.plot([0, 1], [0, 100], label="twin")
+    twin.axhline(3)
     axes[1, 1].axvline(0.5)
     axes[1, 1].quiver([0], [0], [1], [1])
 
-    layout = json.loads(canvas.to_json())["layout"]
+    figure = json.loads(canvas.to_json())
+    axes_of = {t.get("name"): (t["xaxis"], t["yaxis"]) for t in figure["data"]}
+    x, y = axes_of["trace (1, 1)"]
+    twin_x, twin_y = axes_of["twin"]
+    layout = figure["layout"]
     assert [(s["xref"], s["yref"]) for s in layout["shapes"]] == [
-        ("x domain", "y2"),
-        ("x4", "y5 domain"),
+        (f"{twin_x} domain", twin_y),
+        (x, f"{y} domain"),
     ]
     (arrow,) = layout["annotations"]
-    assert [arrow[key] for key in ("xref", "yref", "axref", "ayref")] == [
-        "x4",
-        "y5",
-    ] * 2
+    assert [arrow[key] for key in ("xref", "yref", "axref", "ayref")] == [x, y] * 2

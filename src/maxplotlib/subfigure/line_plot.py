@@ -1019,6 +1019,7 @@ class LinePlot:
         Parameters:
         y (float): Y-coordinate of the line (default 0).
         **kwargs: Additional keyword arguments (e.g., color, linestyle, label).
+            ``xmin`` and ``xmax`` are fractions of the width of the axes.
         """
         ld = {
             "y": y,
@@ -1035,6 +1036,7 @@ class LinePlot:
         Parameters:
         x (float): X-coordinate of the line (default 0).
         **kwargs: Additional keyword arguments (e.g., color, linestyle, label).
+            ``ymin`` and ``ymax`` are fractions of the height of the axes.
         """
         ld = {
             "x": x,
@@ -1474,7 +1476,10 @@ class LinePlot:
         self._add(ld, layer)
 
     def axvspan(self, xmin, xmax, layer=0, **kwargs):
-        """Add a vertical shaded span across the axes."""
+        """Add a vertical shaded span across the axes.
+
+        ``ymin`` and ``ymax`` among the ``kwargs`` are fractions of the height.
+        """
         self._add(
             {
                 "xmin": xmin,
@@ -1487,7 +1492,10 @@ class LinePlot:
         )
 
     def axhspan(self, ymin, ymax, layer=0, **kwargs):
-        """Add a horizontal shaded span across the axes."""
+        """Add a horizontal shaded span across the axes.
+
+        ``xmin`` and ``xmax`` among the ``kwargs`` are fractions of the width.
+        """
         self._add(
             {
                 "ymin": ymin,
