@@ -193,12 +193,6 @@ def area_style(kwargs, index=0, *, color_wins=False):
     )
 
 
-def closed(values, outline):
-    """The corners of an area, the first one again at the end when it has an outline."""
-    values = np.asarray(values)
-    return np.concatenate([values, values[:1]]) if outline["width"] else values
-
-
 def bar_style(kwargs, count):
     """The marker of a bar trace. ``color`` is for the inside; Plotly's bars have no dashes."""
     marker = dict(color=_colors(_given(kwargs, "facecolor", "color"), count))
