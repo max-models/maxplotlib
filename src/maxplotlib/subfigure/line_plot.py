@@ -2231,35 +2231,40 @@ class LinePlot:
     def _transform_scalar_y(self, value):
         return float(np.asarray(self._transform_y([value]))[0])
 
+    def _plotly_domain_values(self, axis, fractions):
+        """Return the data values at fractions of an axis with explicit limits.
+
+        ``None`` without both limits: only Plotly knows the range then.
+        """
+        limits = getattr(self, f"_{axis}min"), getattr(self, f"_{axis}max")
+        if None in limits:
+            return None
+        transform = getattr(self, f"_transform_scalar_{axis}")
+        low, high = (transform(limit) for limit in limits)
+        if self._plotext_axis_scale(axis) == "log" and low > 0 and high > 0:
+            return [low * (high / low) ** fraction for fraction in fractions]
+        return [low + (high - low) * fraction for fraction in fractions]
+
     def _plotly_shape_corners(self, shape):
         """Return the polygon outline of a rectangular shape, if hoverable.
 
-        Shapes anchored to the paper (full-height spans from ``axvspan``, for
-        instance) have no data coordinates on that axis; they can only be
-        given a hover overlay when the subplot has explicit limits to
-        substitute.
+        Spans (``axvspan``, for instance) are placed by fractions of the
+        subplot on one axis; they can only be given a hover overlay when that
+        axis has explicit limits.
         """
         if shape.get("type") != "rect":
             return None
+        sides = {}
         try:
-            if shape.get("xref") == "paper":
-                if self._xmin is None or self._xmax is None:
+            for axis in ("x", "y"):
+                sides[axis] = [float(shape[f"{axis}0"]), float(shape[f"{axis}1"])]
+                if shape.get(f"{axis}ref") == f"{axis} domain":
+                    sides[axis] = self._plotly_domain_values(axis, sides[axis])
+                if sides[axis] is None:
                     return None
-                x0 = self._transform_scalar_x(self._xmin)
-                x1 = self._transform_scalar_x(self._xmax)
-            else:
-                x0 = float(shape["x0"])
-                x1 = float(shape["x1"])
-            if shape.get("yref") == "paper":
-                if self._ymin is None or self._ymax is None:
-                    return None
-                y0 = self._transform_scalar_y(self._ymin)
-                y1 = self._transform_scalar_y(self._ymax)
-            else:
-                y0 = float(shape["y0"])
-                y1 = float(shape["y1"])
         except (KeyError, TypeError, ValueError):
             return None
+        (x0, x1), (y0, y1) = sides["x"], sides["y"]
         return [x0, x1, x1, x0], [y0, y0, y1, y1]
 
     def _apply_plotly_neutral(
@@ -3063,6 +3068,9 @@ class LinePlot:
                             y=y_end,
                             ax=x_start,
                             ay=y_start,
+                            axref="x",
+                            ayref="y",
+                            text="",
                             showarrow=True,
                             arrowhead=2,
                             arrowsize=kwargs.get("headlength", 1),
@@ -3592,9 +3600,9 @@ class LinePlot:
                     shapes.append(
                         dict(
                             type="line",
-                            x0=0,
-                            x1=1,
-                            xref="paper",
+                            x0=kwargs.get("xmin", 0),
+                            x1=kwargs.get("xmax", 1),
+                            xref="x domain",
                             y0=tys(line["y"]),
                             y1=tys(line["y"]),
                             line=styles[0],
@@ -3604,9 +3612,9 @@ class LinePlot:
                     shapes.append(
                         dict(
                             type="line",
-                            y0=0,
-                            y1=1,
-                            yref="paper",
+                            y0=kwargs.get("ymin", 0),
+                            y1=kwargs.get("ymax", 1),
+                            yref="y domain",
                             x0=txs(line["x"]),
                             x1=txs(line["x"]),
                             line=styles[0],
@@ -3653,15 +3661,15 @@ class LinePlot:
                     span_shape.update(
                         x0=txs(line["xmin"]),
                         x1=txs(line["xmax"]),
-                        y0=0,
-                        y1=1,
-                        yref="paper",
+                        y0=kwargs.get("ymin", 0),
+                        y1=kwargs.get("ymax", 1),
+                        yref="y domain",
                     )
                 else:
                     span_shape.update(
-                        x0=0,
-                        x1=1,
-                        xref="paper",
+                        x0=kwargs.get("xmin", 0),
+                        x1=kwargs.get("xmax", 1),
+                        xref="x domain",
                         y0=tys(line["ymin"]),
                         y1=tys(line["ymax"]),
                     )
@@ -3716,7 +3724,7 @@ class LinePlot:
                         type="line",
                         x0=0,
                         x1=1,
-                        xref="paper",
+                        xref="x domain",
                         y0=tys(y0 - slope * x0),
                         y1=tys(y0 + slope * (1 - x0)),
                         line=line_style(kwargs, "black"),
