@@ -32,6 +32,8 @@ from maxplotlib.subfigure.plotly_styles import (
     plotly_color,
     plotly_dash,
     points_style,
+    stairs_outline,
+    stem_styles,
 )
 from maxplotlib.utils import xarray_support
 from maxplotlib.utils.plot_format import (
@@ -2399,6 +2401,20 @@ class LinePlot:
                     ends[index] = value
         return ends
 
+    def _plotly_base(self, axis, base, values):
+        """Where bars or stems start; on a log axis, a base of 0 or less moves below the values.
+
+        Matplotlib draws them from the lower end of such an axis, Plotly not at all.
+        """
+        base = np.asarray(base)
+        if self._plotext_axis_scale(axis) != "log" or (base > 0).all():
+            return base[()]
+        ends = [end for end in self._axis_ends(axis) if end is not None]
+        seen = np.concatenate([np.ravel(values).astype(float), np.ravel(ends)])
+        seen = seen[seen > 0]
+        lowest = seen.min() / 10 if seen.size else 1
+        return np.where(base > 0, base, lowest)[()]
+
     def _own_plotly_limits(self, axis, limits=(None, None), inverted=False):
         """The values at the left and right (bottom and top) end of a Plotly axis.
 
@@ -2785,10 +2801,10 @@ class LinePlot:
             elif plot_type == "hist":
                 kwargs = line["kwargs"]
                 bins = line["bins"]
-                xbins = None
-                nbinsx = None
+                axis = "y" if is_horizontal(kwargs) else "x"
+                bin_kwargs = {}
                 if np.isscalar(bins):
-                    nbinsx = bins
+                    bin_kwargs[f"nbins{axis}"] = bins
                 else:
                     edges = np.asarray(bins, dtype=float)
                     if edges.size >= 2:
@@ -2797,16 +2813,16 @@ class LinePlot:
                         # array (the common case) can be represented exactly.
                         spacing = np.diff(edges)
                         if np.allclose(spacing, spacing[0]):
-                            xbins = dict(
+                            bin_kwargs[f"{axis}bins"] = dict(
                                 start=float(edges[0]),
                                 end=float(edges[-1]),
                                 size=float(spacing[0]),
                             )
                 traces.append(
                     go.Histogram(
-                        x=tx(line["x"]),
-                        nbinsx=nbinsx,
-                        xbins=xbins,
+                        **{axis: self._place(line["x"], axis)},
+                        **bin_kwargs,
+                        orientation="h" if axis == "y" else "v",
                         histnorm=(
                             "probability density" if kwargs.get("density") else None
                         ),
@@ -2844,19 +2860,39 @@ class LinePlot:
                 )
             elif plot_type == "stairs":
                 kwargs = line["kwargs"]
-                values = np.asarray(line["values"])
+                horizontal = is_horizontal(kwargs)
+                values = np.asarray(line["values"], dtype=float)
                 edges = line["edges"]
                 if edges is None:
                     edges = np.arange(values.size + 1)
-                edges = np.asarray(edges)
-                x_values = np.repeat(tx(edges), 2)[1:-1]
-                y_values = np.repeat(ty(values), 2)
+                baseline = line["baseline"]
+                if baseline is not None:
+                    baseline = self._plotly_base(
+                        "x" if horizontal else "y", baseline, values
+                    )
+                places, heights = stairs_outline(values, edges, baseline)
+                if horizontal:
+                    places, heights = heights, places
+                fill = kwargs.get("fill", False)
+                if fill:
+                    # Matplotlib uses the color for the inside only, without an outline
+                    style = {"linewidth": 0, **kwargs, "color": None}
+                    if style.get("facecolor") is None:
+                        style["facecolor"] = kwargs.get("color")
+                    face, outline = area_style(style)
+                else:
+                    edge = kwargs.get("edgecolor")
+                    edge = kwargs.get("color") if edge is None else edge
+                    face, outline = None, line_style({**kwargs, "color": edge})
                 traces.append(
                     go.Scatter(
-                        x=x_values,
-                        y=y_values,
+                        x=tx(places),
+                        y=ty(heights),
                         mode="lines",
-                        line=line_style(kwargs),
+                        fill="toself" if fill else None,
+                        fillcolor=face,
+                        line=outline,
+                        opacity=kwargs.get("alpha"),
                         name=kwargs.get("label", ""),
                         showlegend=bool(kwargs.get("label")) and bool(self._legend),
                     )
@@ -2901,17 +2937,45 @@ class LinePlot:
                     )
                 )
             elif plot_type == "stem":
-                kwargs = line["kwargs"]
-                traces.append(
-                    go.Scatter(
-                        x=tx(line["x"]),
-                        y=ty(line["y"]),
-                        mode="markers+lines",
-                        line=dict(color=plotly_color(kwargs.get("color", None))),
-                        name=kwargs.get("label", ""),
-                        showlegend=bool(kwargs.get("label")) and bool(self._legend),
+                kwargs = dict(line["kwargs"])
+                horizontal = is_horizontal(kwargs)
+                locations, heads = np.asarray(line["x"]), np.asarray(line["y"])
+                if not locations.size:
+                    continue
+                base = kwargs.pop("bottom", 0)
+                base = self._plotly_base("x" if horizontal else "y", base, heads)
+                across, along = (ty, tx) if horizontal else (tx, ty)
+                locations, heads = across(locations), along(heads)
+                (base,) = along([base])
+                label = kwargs.pop("label", None)
+                heads_style, stems_style, base_style = stem_styles(kwargs)
+                if isinstance(locations[0], str):  # categories, in their order
+                    ends = [locations[0], locations[-1]]
+                else:
+                    ends = [locations.min(), locations.max()]
+                stems = [
+                    [value for place in locations for value in (place, place, None)],
+                    [value for head in heads for value in (base, head, None)],
+                ]
+                # One legend entry, which hides all three parts
+                has_heads = heads_style["mode"] != "none"
+                for (places, lengths), style, is_named in (
+                    (stems, stems_style, not has_heads),
+                    ((ends, [base, base]), base_style, False),
+                    ((locations, heads), heads_style, has_heads),
+                ):
+                    if horizontal:
+                        places, lengths = lengths, places
+                    traces.append(
+                        go.Scatter(
+                            x=places,
+                            y=lengths,
+                            **style,
+                            name=label if is_named else None,
+                            legendgroup=label,
+                            showlegend=bool(is_named and label and self._legend),
+                        )
                     )
-                )
             elif plot_type == "stackplot":
                 kwargs = line["kwargs"]
                 if kwargs.get("baseline", "zero") != "zero":
