@@ -1,3 +1,4 @@
+import copy
 import functools
 import os
 import re
@@ -232,28 +233,32 @@ def _plotly_range(limits, inverted: bool, log: bool) -> dict:
     )
 
 
+def _plotly_axis_group(plotly_axis) -> str:
+    """The name of the axis whose range a Plotly axis shares: its own if it shares none."""
+    return plotly_axis.matches or plotly_axis.plotly_name.replace("axis", "")
+
+
 def _set_plotly_ranges(uses, drawn_limits) -> None:
     """Set the ranges of Plotly axes, one for all axes that share it.
 
-    ``uses`` holds, in drawing order, a Plotly axis, a subplot drawn on it, the name of the
-    axis there (``"x"`` or ``"y"``), the direction of the last image of that subplot and, for a
-    subplot with a sloped ``axline``, its key in the limits ``drawn_limits()`` returns. As in
-    Matplotlib, a later limit replaces that of the same end, and an image turns the axis only
-    while no limit is set.
+    ``uses`` holds, in the drawing order of Matplotlib, a Plotly axis, a subplot drawn on it,
+    the name of the axis there (``"x"`` or ``"y"``), the direction of the last image of that
+    subplot and, for a subplot with a sloped ``axline``, its key in the limits
+    ``drawn_limits()`` returns. As in Matplotlib, a later limit replaces that of the same end,
+    and an image turns the axis only while no limit is set.
 
     An ``axline`` ends at the range, which only Plotly knows for an end set by the data: such
     an end is taken from the canvas drawn with Matplotlib.
     """
     groups = {}
     for use in uses:
-        root = use[0].matches or use[0].plotly_name.replace("axis", "")
-        groups.setdefault(root, []).append(use)
+        groups.setdefault(_plotly_axis_group(use[0]), []).append(use)
     for group in groups.values():
         limits, inverted, has_image = [None, None], False, False
         for _, subplot, axis, image_inverted, _ in group:
             if image_inverted is not None and limits == [None, None]:
                 inverted, has_image = image_inverted, True
-            limits, inverted = subplot._plotly_limits(axis, limits, inverted)
+            limits, inverted = subplot._own_plotly_limits(axis, limits, inverted)
         axline = next(((use[1], use[2], use[4]) for use in group if use[4]), None)
         if has_image or inverted or axline or limits != [None, None]:
             for plotly_axis in {id(use[0]): use[0] for use in group}.values():
@@ -2828,8 +2833,6 @@ class Canvas:
                         axes[slot].remove()
                         axes[slot] = fig.add_axes(bounds)
                 if self._import_layout_engine is not None:
-                    import copy
-
                     fig.set_layout_engine(copy.deepcopy(self._import_layout_engine))
             for slot, in_layout in self._import_in_layout.items():
                 axes[slot].set_in_layout(in_layout)
@@ -2926,8 +2929,6 @@ class Canvas:
                 subplot.plot_matplotlib(twin_axis, layers=layers)
             for specification in self._import_colorbars:
                 if specification["standalone"] is not None:
-                    import copy
-
                     from matplotlib.cm import ScalarMappable
 
                     mappable = ScalarMappable(
@@ -3136,6 +3137,36 @@ class Canvas:
         self._plotext_figure = wrapped
         return wrapped
 
+    def _plotly_subplots(self) -> dict:
+        """Copies of the subplots and twins that agree on the axes they share.
+
+        The keys are ``(row, col, is_twin)``, in the order Matplotlib draws them, the twins
+        last. As there, the last scale and limits set for a shared axis count for all.
+        """
+        plots = {}
+        for is_twin, subplots in enumerate((self._subplot_dict, self._twinx_subplots)):
+            for (row, col), subplot in subplots.items():
+                plots[row, col, bool(is_twin)] = copy.copy(subplot)
+        shared = {}
+        for (row, col, is_twin), plot in plots.items():
+            plot._plotly_shared_limits = {}
+            for axis, mode in (("x", self._sharex), ("y", self._sharey)):
+                cells = {"all": (), "row": (row,), "col": (col,), "none": (row, col)}
+                # The y axis of a twin is its own, also when the cells share theirs
+                own = axis == "y" and is_twin
+                group = (row, col, "twin") if own else cells[mode]
+                shared.setdefault((axis, group), []).append(plot)
+        for (axis, _), group in shared.items():
+            scales = [plot._plotext_axis_scale(axis) for plot in group]
+            scale = next((scale for scale in reversed(scales) if scale), None)
+            limits, inverted = [None, None], False
+            for plot in group:
+                setattr(plot, f"_{axis}axis_scale", scale)
+                limits, inverted = plot._own_plotly_limits(axis, limits, inverted)
+            for plot in group:
+                plot._plotly_shared_limits[axis] = limits, inverted
+        return plots
+
     def plot_plotly(
         self,
         show=True,
@@ -3215,14 +3246,12 @@ class Canvas:
         # Plot each subplot and propagate axis labels/scale
         legend_names = set()
         barmode_hints = []
-        axis_uses = []  # see _set_plotly_ranges
+        axis_uses, twin_axis_uses = [], []  # see _set_plotly_ranges
         objects = []  # the arguments of _add_plotly_objects
-        for (row, col), line_plot in self._subplot_dict.items():
-            twin_subplot = self._twinx_subplots.get((row, col))
-            originals = [line_plot]
-            if twin_subplot is not None:
-                originals.append(twin_subplot)
-                line_plot, twin_subplot = line_plot._plotly_with_twin(twin_subplot)
+        plots = self._plotly_subplots()
+        for row, col in self._subplot_dict:
+            line_plot = plots[row, col, False]
+            twin_subplot = plots.get((row, col, True))
             traces, shapes, annotations = line_plot.plot_plotly(
                 layers=layers, allow_unsupported=allow_unsupported
             )
@@ -3285,13 +3314,14 @@ class Canvas:
             if twin_subplot is not None:
                 drawn.append((twin_subplot, twin_yaxis))
             has_axline = False
-            for original, (plot, yaxis) in zip(originals, drawn, strict=True):
+            for plot, yaxis in drawn:
+                uses = twin_axis_uses if plot is twin_subplot else axis_uses
                 key = None
                 if plot._plotly_axlines:
                     key, has_axline = (row, col, plot is twin_subplot), True
                 for name, plotly_axis in (("x", axes.xaxis), ("y", yaxis)):
                     image_inverted = plot._plotly_image_inverted[name]
-                    axis_uses.append((plotly_axis, original, name, image_inverted, key))
+                    uses.append((plotly_axis, plot, name, image_inverted, key))
             objects.append((line_plot, shapes, annotations, axes.xaxis, axes.yaxis))
 
             if line_plot._is_axis_hidden():
@@ -3306,8 +3336,13 @@ class Canvas:
                 # Plotly would widen a range beyond the ends of the line
                 axes.xaxis.constrain = axes.yaxis.constrain = "domain"
 
+        # The axis of an empty cell too: Plotly does not match axes of different types
+        plotly_axes = [*fig.select_xaxes(), *fig.select_yaxes()]
+        types = {_plotly_axis_group(ax): ax.type for ax in plotly_axes if ax.type}
+        for plotly_axis in plotly_axes:
+            plotly_axis.type = types.get(_plotly_axis_group(plotly_axis))
         _set_plotly_ranges(
-            axis_uses,
+            axis_uses + twin_axis_uses,
             functools.cache(lambda: self._limits_drawn_with_matplotlib(layers)),
         )
         for arguments in objects:  # an axline ends at the ranges

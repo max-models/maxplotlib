@@ -589,6 +589,145 @@ def test_cells_with_shared_axes_agree_as_in_matplotlib(name):
         assert _assert_as_matplotlib(axis, references[0].get_ylim()) == ends
 
 
+# --- shared scales ------------------------------------------------------------------
+
+
+def _grid(sharex, sharey):
+    canvas, cells = Canvas.subplots(nrows=2, ncols=2, sharex=sharex, sharey=sharey)
+    cells = [ax for row in cells for ax in row]
+    for ax in cells:
+        ax.plot([1, 10], [1, 100])
+    return canvas, cells
+
+
+def _plotly_and_matplotlib(canvas):
+    """The Plotly and the Matplotlib axes of every cell of a 2 x 2 canvas."""
+    fig = canvas.get_plotly_fig()
+    _, axes = canvas.render(backend="matplotlib")
+    return [(fig.get_subplot(r + 1, c + 1), axes[r][c]) for r in (0, 1) for c in (0, 1)]
+
+
+@pytest.mark.parametrize("cell", [0, 1, 2, 3])
+@pytest.mark.parametrize("sharey", [True, "row", "col", False])
+@pytest.mark.parametrize("sharex", [True, "row", "col", False])
+def test_shared_axes_have_the_scale_set_in_any_cell(sharex, sharey, cell):
+    canvas, cells = _grid(sharex, sharey)
+    cells[cell].set_xscale("log")
+    cells[cell].set_yscale("log")
+    cells[cell].set_xlim(2, 5)
+    cells[cell].set_ylim(3, 50)
+
+    for drawn, ax in _plotly_and_matplotlib(canvas):
+        assert (drawn.xaxis.type or "linear") == ax.get_xscale()
+        assert (drawn.yaxis.type or "linear") == ax.get_yscale()
+        _assert_as_matplotlib(drawn.xaxis, ax.get_xlim())
+        _assert_as_matplotlib(drawn.yaxis, ax.get_ylim())
+    scales = [(ax._xaxis_scale, ax._yaxis_scale) for ax in cells]
+    assert scales.count((None, None)) == 3  # the subplots themselves stay as they are
+
+
+@pytest.mark.parametrize("scales", [("log", "linear"), ("linear", "log")])
+def test_the_last_scale_of_a_shared_axis_wins(scales):
+    canvas, cells = _grid(False, True)
+    cells[0].set_yscale(scales[0])
+    cells[2].set_yscale(scales[1])
+
+    for drawn, ax in _plotly_and_matplotlib(canvas):
+        assert (drawn.yaxis.type or "linear") == ax.get_yscale() == scales[1]
+
+
+@pytest.mark.parametrize("setting", ["scale", "limits"])
+def test_a_twin_is_drawn_after_all_cells(setting):
+    canvas, cells = _grid(True, True)
+    twin = canvas.twinx(0, 0)
+    twin.plot([1, 10], [5, 6])
+    if setting == "scale":
+        twin.set_xscale("log")
+        cells[3].set_xscale("linear")
+        twin.set_yscale("log")  # its y axis is not shared
+    else:
+        twin.set_xlim(2, 5)
+        cells[3].set_xlim(3, 9)
+        twin.set_ylim(5, 5.5)
+
+    for drawn, ax in _plotly_and_matplotlib(canvas):
+        assert (drawn.xaxis.type or "linear") == ax.get_xscale()
+        assert (drawn.yaxis.type or "linear") == ax.get_yscale() == "linear"
+        _assert_as_matplotlib(drawn.xaxis, ax.get_xlim())
+        _assert_as_matplotlib(drawn.yaxis, ax.get_ylim())
+    twin_axis = canvas.get_plotly_fig().get_subplot(1, 1, secondary_y=True).yaxis
+    twin_ax = canvas._matplotlib_twin_axes[0, 0]
+    assert (twin_axis.type or "linear") == twin_ax.get_yscale()
+    _assert_as_matplotlib(twin_axis, twin_ax.get_ylim())
+
+
+def test_data_and_limits_of_all_cells_follow_a_shared_symlog_axis():
+    canvas, (first, second) = Canvas.subplots(ncols=2, sharey=True)
+    first.set_yscale("symlog")
+    second.plot([0, 1], [0, 99])
+    second.set_ylim(0, 9)
+
+    fig = canvas.get_plotly_fig()
+    np.testing.assert_allclose(fig.data[0].y, [0, 2])
+    assert _ends(fig.layout.yaxis) == _ends(fig.layout.yaxis2) == [0, 1]
+
+
+def test_limits_of_a_twin_follow_a_shared_symlog_axis():
+    canvas, ax = Canvas.subplots()
+    ax.set_xscale("symlog")
+    canvas.twinx(0, 0).set_xlim(0, 99)
+    assert _ends(canvas.get_plotly_fig().layout.xaxis) == [0, 2]
+
+
+def test_texts_and_arrows_follow_the_scale_of_another_cell():
+    canvas, (first, second) = Canvas.subplots(ncols=2, sharey=True)
+    first.set_yscale("log")
+    second.text(5, 100, "t")
+    second.arrow(1, 10, 0, 990)
+
+    text, arrow = canvas.get_plotly_fig().layout.annotations
+    assert (text.x, text.y, text.yref) == (5, 2, "y2")
+    assert (arrow.ay, arrow.y) == (1, 3)
+
+
+def test_the_hover_area_of_a_span_uses_the_limits_of_another_cell():
+    canvas, (first, second) = Canvas.subplots(ncols=2, sharey=True)
+    second.set_ylim(1, 100)
+    second.set_yscale("log")
+    first.axvspan(1, 2, ymin=0.5, ymax=1, hover="region")
+
+    (area,) = canvas.get_plotly_fig().data
+    np.testing.assert_allclose([min(area.y), max(area.y)], [10, 100])
+
+
+def test_bar_labels_follow_the_direction_of_another_cell():
+    canvas, (first, second) = Canvas.subplots(ncols=2, sharey=True)
+    first.bar([1], [3])
+    first.bar_label()
+    second.invert_yaxis()
+    (note,) = canvas.get_plotly_fig().layout.annotations
+    assert note.yanchor == "top"
+
+
+def test_an_empty_cell_has_the_scale_of_the_axis_it_shares():
+    """Plotly does not match the ranges of a log and a linear axis."""
+    canvas = Canvas(ncols=3, sharey=True)
+    for col in (1, 2):
+        canvas.add_subplot(row=0, col=col).plot([0, 1], [1, 10 * col])
+    canvas.set_yscale("log", row=0, col=1)
+
+    layout = canvas.get_plotly_fig().layout
+    assert [a.type for a in (layout.yaxis, layout.yaxis2, layout.yaxis3)] == ["log"] * 3
+
+
+def test_a_sloped_axline_is_refused_when_another_cell_sets_a_log_scale():
+    canvas, (first, second) = Canvas.subplots(ncols=2, sharey=True)
+    first.axline((1, 1), slope=1)
+    second.set_yscale("log")
+    with pytest.raises(TypeError, match="non-linear"):
+        canvas.get_plotly_fig()
+
+
 def test_web_figures_keep_the_limits():
     canvas, ax = Canvas.subplots()
     ax.plot([1, 10], [1, 10])
