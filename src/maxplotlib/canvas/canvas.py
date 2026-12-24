@@ -119,6 +119,25 @@ def _plotly_legend_kwargs(legend_kwargs):
     return layout
 
 
+def _on_plotly_axes(item: dict, xref: str, yref: str) -> dict:
+    """Refer a shape or an annotation of a subplot to the axes of that subplot.
+
+    A ``LinePlot`` does not know its place in the figure: it calls its own axes ``x`` and
+    ``y`` (the default) and their domains ``x domain`` and ``y domain``. References to the
+    paper stay, and so does an arrow tail without a reference, which is in pixels.
+    """
+    item = {"xref": "x", "yref": "y", **item}
+    for key, own, ref in (
+        ("xref", "x", xref),
+        ("axref", "x", xref),
+        ("yref", "y", yref),
+        ("ayref", "y", yref),
+    ):
+        if item.get(key) in (own, f"{own} domain"):
+            item[key] = item[key].replace(own, ref, 1)
+    return item
+
+
 def _apply_matplotlib_customizations(fig, axes, customizations) -> None:
     """Apply declarative method calls to a Matplotlib figure and its axes."""
     if callable(customizations):
@@ -2981,10 +3000,10 @@ class Canvas:
                 else:
                     fig.add_trace(trace, row=row + 1, col=col + 1)
 
-            # Axis indices are row-major: (row*ncols + col + 1)
-            axis_index = row * self.ncols + col + 1
-            xref = "x" if axis_index == 1 else f"x{axis_index}"
-            yref = "y" if axis_index == 1 else f"y{axis_index}"
+            # A second y axis in an earlier subplot shifts the numbers of the later ones
+            axes = fig.get_subplot(row + 1, col + 1)
+            xref = axes.xaxis.plotly_name.replace("axis", "")
+            yref = axes.yaxis.plotly_name.replace("axis", "")
 
             twin_subplot = self._twinx_subplots.get((row, col))
             if twin_subplot is not None:
@@ -3001,26 +3020,17 @@ class Canvas:
                             col=col + 1,
                             secondary_y=True,
                         )
+                twin_axes = fig.get_subplot(row + 1, col + 1, secondary_y=True)
+                twin_yref = twin_axes.yaxis.plotly_name.replace("axis", "")
                 for shape in twin_shapes:
-                    shape = dict(shape)
-                    shape["yref"] = yref
-                    fig.add_shape(shape)
+                    fig.add_shape(_on_plotly_axes(shape, xref, twin_yref))
                 for annotation in twin_annotations:
-                    fig.add_annotation(dict(annotation))
+                    fig.add_annotation(_on_plotly_axes(annotation, xref, twin_yref))
 
             for shape in shapes:
-                shape = dict(shape)
-                if shape.get("xref") not in {"paper"}:
-                    shape["xref"] = xref
-                if shape.get("yref") not in {"paper"}:
-                    shape["yref"] = yref
-                fig.add_shape(shape)
-
+                fig.add_shape(_on_plotly_axes(shape, xref, yref))
             for annotation in annotations:
-                annotation = dict(annotation)
-                annotation.setdefault("xref", xref)
-                annotation.setdefault("yref", yref)
-                fig.add_annotation(annotation)
+                fig.add_annotation(_on_plotly_axes(annotation, xref, yref))
 
             # Apply per-axis config in a row/col-safe way
             xaxis_kwargs = dict(
