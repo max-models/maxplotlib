@@ -358,7 +358,11 @@ class Move:
 
     def _hexbin(self, line, kwargs):
         self._plot(line, kwargs)
-        self._move_extent(kwargs)
+        if kwargs.get("extent") is not None:
+            self._move_extent(kwargs)
+            left, right, bottom, top = kwargs["extent"]
+            # Matplotlib takes ends that grow only
+            kwargs["extent"] = (*sorted((left, right)), *sorted((bottom, top)))
 
     def _spy(self, line, kwargs):
         kwargs["extent"] = image_extent(kwargs, np.shape(line["matrix"]))

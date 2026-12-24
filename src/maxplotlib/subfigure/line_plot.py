@@ -1927,7 +1927,8 @@ class LinePlot:
                     im = ax.matshow(line["data"], **_mpl_mappable_kwargs(line))
                 elif line["plot_type"] == "quiver":
                     # Arrows with angles="uv" have their direction on the screen
-                    follows_data = line["kwargs"].get("angles") == "xy"
+                    angles = line["kwargs"].get("angles")  # or an array
+                    follows_data = isinstance(angles, str) and angles == "xy"
                     vectors = line if follows_data else given_line
                     ax.quiver(
                         line["x"],
@@ -4717,6 +4718,8 @@ class LinePlot:
             elif plot_type == "bar":
                 transformed_heights = np.asarray(line["height"])
                 bar_kwargs = self._plotext_bar_kwargs(kwargs)
+                if "width" in bar_kwargs:  # a fraction of the distance of the bars
+                    bar_kwargs["width"] = bar_kwargs["width"] / abs(self._xscale)
                 if self._plotext_axis_scale("y") == "symlog":
                     transformed_heights = self._symlog_transform(transformed_heights)
                     bar_kwargs["minimum"] = 0.0
@@ -4885,6 +4888,11 @@ class LinePlot:
                     **self._plotext_text_kwargs(kwargs),
                 )
             elif plot_type == "imshow":
+                if not self._move.is_identity:
+                    raise NotImplementedError(
+                        "plotext backend draws an image at its indices and cannot "
+                        "shift or scale it"
+                    )
                 unsupported = set(kwargs) - {"marker", "style", "fast"}
                 if unsupported:
                     unsupported_str = ", ".join(sorted(unsupported))

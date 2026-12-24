@@ -7,6 +7,7 @@ places in its figure.
 
 import re
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import matplotlib.patches as mpatches
 import matplotlib.pyplot as plt
@@ -114,6 +115,14 @@ CASES = {
     "pcolor": (lambda ax: ax.pcolor(GRID_X, GRID_Y, FIELD), XY),
     "pcolorfast": (lambda ax: ax.pcolorfast(GRID_X, GRID_Y, FIELD[1:, 1:]), XY),
     "hexbin": (lambda ax: ax.hexbin(POINTS_X, POINTS_Y, gridsize=4), XY),
+    "hexbin with an extent": (
+        lambda ax: ax.hexbin(POINTS_X, POINTS_Y, gridsize=4, extent=(0, 6, 1, 6)),
+        XY,
+    ),
+    "quiver with angles": (
+        lambda ax: ax.quiver(X, Y, X, Y, angles=np.array([10.0, 20.0, 30.0, 40.0])),
+        XY,
+    ),
     "imshow": (lambda ax: ax.imshow(FIELD, aspect="auto"), XY),
     "imshow with an extent": (
         lambda ax: ax.imshow(FIELD, aspect="auto", extent=(1, 4, 2, 6), origin="lower"),
@@ -158,6 +167,18 @@ CASES = {
         XY,
     ),
 }
+# Plotly draws these upright
+ALONG_X = {
+    "hist": (
+        lambda ax: ax.hist(X, bins=[1, 2, 3, 6], orientation="horizontal"),
+        ("yshift", "yscale"),
+    ),
+    "stairs": (
+        lambda ax: ax.stairs([2, 5, 3], [1, 2, 4, 5], orientation="horizontal"),
+        XY,
+    ),
+    "stem": (lambda ax: ax.stem(X, Y, bottom=1, orientation="horizontal"), XY),
+}
 # What has no place in the data, or is an artist of an imported figure
 NOT_MOVED = {"pie", "table", "colorbar", "matplotlib_artist"}
 
@@ -170,8 +191,8 @@ def _canvas(draw, limits=LIMITS, **move):
     return canvas
 
 
-def _case(name):
-    draw, settings = CASES[name]
+def _case(name, cases=CASES):
+    draw, settings = cases[name]
     return draw, {setting: MOVE[setting] for setting in settings}
 
 
@@ -285,9 +306,13 @@ def test_every_kind_of_plot_is_here():
     assert kinds - NOT_MOVED == tested
 
 
-@pytest.mark.parametrize("name", CASES)
-def test_matplotlib_draws_the_same_picture(name):
-    draw, move = _case(name)
+@pytest.mark.parametrize(
+    "name, cases",
+    [(name, CASES) for name in CASES] + [(name, ALONG_X) for name in ALONG_X],
+    ids=[*CASES, *(f"{name} along x" for name in ALONG_X)],
+)
+def test_matplotlib_draws_the_same_picture(name, cases):
+    draw, move = _case(name, cases)
 
     plain = _pixels(_canvas(draw))
     moved = _pixels(_canvas(draw, **move))
@@ -459,3 +484,72 @@ def test_plotext_draws_the_moved_data():
     ax.set_xlim(0, 3)
     assert ax._plotext_ranges() == (0, 300, 1001, 1002)
     assert canvas.plot_plotext() is not None
+
+
+def test_plotext_has_the_same_bars_on_a_scaled_axis():
+    widths = []
+    for move in ({}, dict(xscale=100.0)):
+        canvas = _canvas(lambda ax: ax.bar(X, Y, width=0.5), {}, **move)
+        terminal = MagicMock()
+        canvas[0, 0].plot_plotext(terminal)
+        widths.append(terminal.bar.call_args.kwargs["width"])
+    assert widths == [0.5, 0.5]
+
+
+def test_plotext_refuses_to_move_an_image():
+    canvas = _canvas(lambda ax: ax.imshow(FIELD), {}, xscale=2.0)
+    with pytest.raises(NotImplementedError, match="cannot shift or scale"):
+        canvas.plot_plotext()
+
+
+def test_a_hexbin_with_a_negative_scale():
+    _pixels(_canvas(CASES["hexbin with an extent"][0], {}, xscale=-2.0))
+
+
+def test_a_twin_has_its_own_shift_and_scale():
+    canvas = Canvas()
+    ax = canvas.add_subplot(yshift=1.0, yscale=10.0)
+    ax.plot(X, Y)
+    twin = canvas.twinx()
+    twin.plot(X, Y)
+    twin.set_ylim(0, 6)
+
+    fig = canvas.get_plotly_fig()
+    _, _ = canvas.get_matplotlib_figaxs()
+    drawn = canvas.twinx_axes[0, 0]
+    np.testing.assert_allclose(fig.data[0].y, (Y + 1) * 10)
+    np.testing.assert_allclose(fig.data[1].y, Y)
+    np.testing.assert_allclose(drawn.lines[0].get_ydata(), Y)
+    assert fig.layout.yaxis2.range == drawn.get_ylim() == (0, 6)
+    plt.close("all")
+
+
+def test_tikz_has_the_moved_shapes():
+    def draw(ax):
+        ax.stackplot(X, Y / 2, Y / 3)
+        ax.arrow(1, 1, 3, 4, width=0.2)
+        ax.add_patch(mpatches.Rectangle((3, 3), 2, 1))
+
+    plain, moved = (
+        [
+            np.array(re.findall(r"\(([-\d.]+),([-\d.]+)\)", row), dtype=float)
+            for row in _canvas(draw, **move)
+            .plot_tikzfigure()
+            .generate_tikz()
+            .split("\n")
+            if "coordinates" in row
+        ]
+        for move in ({}, MOVE)
+    )
+    assert len(plain) == 4
+    for before, after in zip(plain, moved, strict=True):
+        np.testing.assert_allclose(after, (before + [1, -3]) * [2, 10], atol=1e-2)
+
+
+def test_the_labels_of_a_flame_chart_do_not_depend_on_where_it_starts():
+    def labels(start):
+        canvas, ax = Canvas.subplots()
+        ax.flame_chart(["a", "b"], [None, 0], [5, 0.2], [start, start])
+        return [note.text for note in canvas.get_plotly_fig().layout.annotations]
+
+    assert labels(0) == labels(1000) == ["a"]
