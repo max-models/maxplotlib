@@ -1,5 +1,7 @@
 import re
 
+import pytest
+
 
 def test():
     pass
@@ -1415,3 +1417,42 @@ def test_unknown_backend_raises_and_writes_nothing(tmp_path):
     # checked before the matplotlib-only option, which would give a wrong hint
     with pytest.raises(ValueError, match="Invalid backend 'pltly'"):
         canvas.render(backend="pltly", matplotlib_postprocess=lambda fig, axes: None)
+
+
+@pytest.mark.parametrize("first", ["matplotlib", "tikzfigure"])
+def test_a_canvas_with_a_patch_is_drawn_more_than_once(first):
+    from matplotlib.patches import Circle
+
+    from maxplotlib import Canvas
+
+    circle = Circle((0.5, 0.5), 0.2, facecolor="red")
+    canvas, ax = Canvas.subplots()
+    ax.add_patch(circle)
+
+    canvas.render(backend=first)
+    _, axes = canvas.render(backend="matplotlib")
+
+    (drawn,) = axes[0][0].patches
+    assert (drawn.center, drawn.radius) == ((0.5, 0.5), 0.2)
+    assert drawn.get_facecolor() == (1, 0, 0, 1)
+    assert circle.axes is None
+
+
+def test_a_patch_takes_the_style_given_to_add_patch():
+    from matplotlib.patches import Circle
+
+    from maxplotlib import Canvas
+
+    circle = Circle((0.5, 0.5), 0.2)
+    before = circle.get_facecolor()
+    canvas, ax = Canvas.subplots()
+    style = dict(facecolor=(1, 0, 0, 0.5), edgecolor="blue", alpha=0.5, label="disk")
+    ax.add_patch(circle, hovertext="only in Plotly", **style)
+
+    _, axes = canvas.render(backend="matplotlib")
+
+    (drawn,) = axes[0][0].patches
+    assert drawn.get_facecolor() == (1, 0, 0, 0.5)
+    assert drawn.get_edgecolor() == (0, 0, 1, 0.5)
+    assert drawn.get_label() == "disk"
+    assert circle.get_facecolor() == before
