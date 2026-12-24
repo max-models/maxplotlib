@@ -63,8 +63,12 @@ def _sample_colormap(colormap, count, *, css=True):
         pass
 
     from plotly.colors import sample_colorscale
+    from plotly.exceptions import PlotlyError
 
-    css_colors = sample_colorscale(colormap, list(positions))
+    try:
+        css_colors = sample_colorscale(colormap, list(positions))
+    except PlotlyError as error:
+        raise ValueError(f"unknown colormap {colormap!r}") from error
     if css:
         return list(css_colors)
 
@@ -1733,9 +1737,9 @@ class LinePlot:
                         line["x"], line["y"], line["z"], **_mpl_mappable_kwargs(line)
                     )
                 elif line["plot_type"] == "hexbin":
-                    ax.hexbin(line["x"], line["y"], **line["kwargs"])
+                    im = ax.hexbin(line["x"], line["y"], **_mpl_mappable_kwargs(line))
                 elif line["plot_type"] == "matshow":
-                    ax.matshow(line["data"], **line["kwargs"])
+                    im = ax.matshow(line["data"], **_mpl_mappable_kwargs(line))
                 elif line["plot_type"] == "quiver":
                     ax.quiver(
                         line["x"], line["y"], line["u"], line["v"], **line["kwargs"]
@@ -1753,7 +1757,9 @@ class LinePlot:
                     triangulation = mtri.Triangulation(
                         line["x"], line["y"], triangles=line["triangles"]
                     )
-                    ax.tripcolor(triangulation, line["c"], **line["kwargs"])
+                    im = ax.tripcolor(
+                        triangulation, line["c"], **_mpl_mappable_kwargs(line)
+                    )
                 elif line["plot_type"] == "tricontour":
                     import matplotlib.tri as mtri
 
@@ -1773,9 +1779,13 @@ class LinePlot:
                         line["x"], line["y"], line["u"], line["v"], **line["kwargs"]
                     )
                 elif line["plot_type"] == "pcolor":
-                    ax.pcolor(line["x"], line["y"], line["z"], **line["kwargs"])
+                    im = ax.pcolor(
+                        line["x"], line["y"], line["z"], **_mpl_mappable_kwargs(line)
+                    )
                 elif line["plot_type"] == "pcolorfast":
-                    ax.pcolorfast(line["x"], line["y"], line["z"], **line["kwargs"])
+                    im = ax.pcolorfast(
+                        line["x"], line["y"], line["z"], **_mpl_mappable_kwargs(line)
+                    )
                 elif line["plot_type"] == "spy":
                     ax.spy(line["matrix"], **line["kwargs"])
                 elif line["plot_type"] == "table":
@@ -2389,6 +2399,15 @@ class LinePlot:
                     return value
             return value
 
+        def color_scale(kwargs):
+            """Colormap, limits and colorbar of a heatmap-like trace."""
+            return dict(
+                colorscale=_colormap_to_plotly_colorscale(kwargs.get("cmap")),
+                zmin=kwargs.get("vmin"),
+                zmax=kwargs.get("vmax"),
+                showscale=kwargs.get("colorbar", True),
+            )
+
         def line_style(kwargs, default_color=None):
             """Color, dash and width of a line."""
             width = kwargs.get("linewidth")
@@ -2879,39 +2898,30 @@ class LinePlot:
                         x=line["x"],
                         y=line["y"],
                         z=line["z"],
-                        colorscale=kwargs.get("cmap", "Viridis"),
-                        showscale=kwargs.get("colorbar", True),
                         opacity=kwargs.get("alpha", None),
+                        **color_scale(kwargs),
                     )
                 )
+                last_heatmap_idx = len(traces) - 1
             elif plot_type == "hexbin":
                 kwargs = line["kwargs"]
+                gridsize = kwargs.get("gridsize", 30)
+                if not np.isscalar(gridsize):
+                    gridsize = 30
                 traces.append(
                     go.Histogram2d(
                         x=tx(line["x"]),
                         y=ty(line["y"]),
-                        nbinsx=(
-                            kwargs.get("gridsize", 30)
-                            if np.isscalar(kwargs.get("gridsize", 30))
-                            else 30
-                        ),
-                        nbinsy=(
-                            kwargs.get("gridsize", 30)
-                            if np.isscalar(kwargs.get("gridsize", 30))
-                            else 30
-                        ),
-                        colorscale=kwargs.get("cmap", "Viridis"),
+                        nbinsx=gridsize,
+                        nbinsy=gridsize,
+                        **color_scale(kwargs),
                     )
                 )
+                last_heatmap_idx = len(traces) - 1
             elif plot_type == "matshow":
                 kwargs = line["kwargs"]
-                traces.append(
-                    go.Heatmap(
-                        z=line["data"],
-                        colorscale=kwargs.get("cmap", "Viridis"),
-                        showscale=kwargs.get("colorbar", True),
-                    )
-                )
+                traces.append(go.Heatmap(z=line["data"], **color_scale(kwargs)))
+                last_heatmap_idx = len(traces) - 1
             elif plot_type == "quiver":
                 kwargs = line["kwargs"]
                 x_values = np.asarray(line["x"])
@@ -3023,19 +3033,21 @@ class LinePlot:
                     )
                 )
                 finite_values = triangle_values[np.isfinite(triangle_values)]
-                minimum = finite_values.min() if finite_values.size else 0.0
-                maximum = finite_values.max() if finite_values.size else 1.0
+                minimum, maximum = kwargs.get("vmin"), kwargs.get("vmax")
+                if minimum is None:
+                    minimum = finite_values.min() if finite_values.size else 0.0
+                if maximum is None:
+                    maximum = finite_values.max() if finite_values.size else 1.0
                 scale = maximum - minimum or 1.0
-                colorscale = kwargs.get("cmap", "Viridis")
+                colorscale = _colormap_to_plotly_colorscale(kwargs.get("cmap"))
                 edge_color = plotly_color(kwargs.get("edgecolors", "black"))
                 for triangle, value in zip(
                     triangulation.triangles, triangle_values, strict=False
                 ):
+                    if not np.isfinite(value):  # masked, as in Matplotlib
+                        continue
                     fraction = float(np.clip((value - minimum) / scale, 0, 1))
-                    try:
-                        fill_color = sample_colorscale(colorscale, [fraction])[0]
-                    except (KeyError, ValueError):
-                        fill_color = plotly_color(kwargs.get("color", "blue"))
+                    fill_color = sample_colorscale(colorscale, [fraction])[0]
                     indices = [*triangle, triangle[0]]
                     traces.append(
                         go.Scatter(
@@ -3048,6 +3060,25 @@ class LinePlot:
                             showlegend=False,
                         )
                     )
+                # The filled triangles have no color scale: a colorbar needs a
+                # trace that has one and shows nothing.
+                traces.append(
+                    go.Scatter(
+                        x=[None],
+                        y=[None],
+                        mode="markers",
+                        marker=dict(
+                            color=[float(minimum)],
+                            colorscale=colorscale,
+                            cmin=float(minimum),
+                            cmax=float(maximum),
+                            showscale=bool(kwargs.get("colorbar", False)),
+                        ),
+                        hoverinfo="skip",
+                        showlegend=False,
+                    )
+                )
+                last_heatmap_idx = len(traces) - 1
             elif plot_type == "streamplot":
                 import matplotlib.pyplot as mpl_plt
 
