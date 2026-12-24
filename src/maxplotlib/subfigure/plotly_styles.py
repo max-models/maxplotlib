@@ -6,6 +6,7 @@
 import matplotlib as mpl
 import matplotlib.colors as mcolors
 import numpy as np
+import plotly.graph_objects as go
 from matplotlib.font_manager import weight_dict
 from matplotlib.markers import MarkerStyle
 from matplotlib.text import Text
@@ -29,15 +30,32 @@ _DASHES = {
 SYMBOLS = {
     "o": "circle",
     ".": "circle",
+    ",": "square",
     "s": "square",
     "^": "triangle-up",
     "v": "triangle-down",
     "<": "triangle-left",
     ">": "triangle-right",
-    "x": "x",
-    "+": "cross",
+    "P": "cross",
+    "X": "x",
     "*": "star",
     "D": "diamond",
+    "d": "diamond-tall",
+    "p": "pentagon",
+    "h": "hexagon",
+    "H": "hexagon2",
+    "8": "octagon",
+}
+#: The markers made of lines only, which have no inside.
+LINE_SYMBOLS = {
+    "x": "x-thin-open",
+    "+": "cross-thin-open",
+    "1": "y-down-open",
+    "2": "y-up-open",
+    "3": "y-left-open",
+    "4": "y-right-open",
+    "|": "line-ns-open",
+    "_": "line-ew-open",
 }
 
 
@@ -155,6 +173,50 @@ def _widths(values, count):
     return values if np.isscalar(values) else per_item(values, count, np.isscalar)
 
 
+def _own_marker(marker):
+    """The name in a ``MarkerStyle`` that changes nothing else, or the marker as it is."""
+    if (
+        isinstance(marker, MarkerStyle)
+        and marker.get_fillstyle() == MarkerStyle(marker.get_marker()).get_fillstyle()
+        and marker.get_user_transform() is None
+    ):
+        return marker.get_marker()
+    return marker
+
+
+def plotly_symbol(marker):
+    """Plotly's symbol for a marker of Matplotlib; Plotly's own names stay as they are.
+
+    Raises ``NotImplementedError`` for a marker Plotly does not have.
+    """
+    marker = _own_marker(marker)
+    if marker is None:
+        return "circle"
+    if isinstance(marker, str):
+        if draws_no_line(marker):
+            return "circle"  # not drawn
+        symbol = SYMBOLS.get(marker) or LINE_SYMBOLS.get(marker, marker)
+        try:
+            return go.scatter.Marker(symbol=symbol).symbol
+        except ValueError:
+            pass
+    raise NotImplementedError(
+        f"Plotly has no marker {marker!r}; use another one or the matplotlib backend, "
+        "or pass allow_unsupported=True to skip the plot for Plotly"
+    )
+
+
+def marker_size(marker, size):
+    """The size of a marker: a point is a circle of half the size."""
+    if _own_marker(marker) == ".":
+        return np.multiply(6 if size is None else size, 0.5)[()]  # 6 is Plotly's
+    return size
+
+
+def _opened(symbol):
+    return symbol if symbol.endswith("-open") else f"{symbol}-open"
+
+
 def line_style(kwargs, default_color=None):
     """Color, dash and width of a line."""
     width = kwargs.get("linewidth")
@@ -224,21 +286,22 @@ def points_style(kwargs, count, mapped=None):
 
     ``mapped`` holds the values and the color scale of points colored by a value.
     """
-    marker = kwargs.get("marker", "circle")
-    symbol = SYMBOLS.get(marker, marker)
+    symbol = plotly_symbol(kwargs.get("marker"))
     face = _given(kwargs, "facecolor", "facecolors", "color")
     if kwargs.get("c") is not None and kwargs.get("color") is None:
         face = kwargs["c"]
     edge = _given(kwargs, "edgecolor", "edgecolors", "color")
     width = _given(kwargs, "linewidth", "linewidths")
 
+    if symbol in LINE_SYMBOLS.values():
+        color = mapped or dict(color=_colors(face, count))
+        width = 1.5 if width is None else _widths(width, count)
+        return dict(symbol=symbol, **color, line=dict(width=width))
     if mapped is None and _is_none(face):
         # The outline of an open symbol has the color of the marker
         if edge is None or (isinstance(edge, str) and edge == "face"):
             edge = "none"
-        if isinstance(symbol, str) and not symbol.endswith("-open"):
-            symbol += "-open"
-        style = dict(symbol=symbol, color=_colors(edge, count))
+        style = dict(symbol=_opened(symbol), color=_colors(edge, count))
         if width is not None:
             style["line"] = dict(width=_widths(width, count))
         return style
@@ -261,8 +324,11 @@ def line_marker(kwargs):
     marker = kwargs.get("marker")
     if marker is None or draws_no_line(marker):
         return None
-    symbol = SYMBOLS.get(marker, "circle")
-    size, width = kwargs.get("markersize"), kwargs.get("markeredgewidth")
+    symbol = plotly_symbol(marker)
+    size = marker_size(marker, kwargs.get("markersize"))
+    if _own_marker(marker) == ",":
+        size = 1  # a pixel on a line, but a square in a scatter plot
+    width = kwargs.get("markeredgewidth")
 
     def color_of(name):
         color = kwargs.get(name)
@@ -270,18 +336,11 @@ def line_marker(kwargs):
         return kwargs.get("color") if is_line_color else color
 
     face, edge = color_of("markerfacecolor"), color_of("markeredgecolor")
-    if marker in SYMBOLS and not MarkerStyle(marker).is_filled():  # "x" and "+"
-        if width is None:
-            return dict(color=plotly_color(edge), symbol=symbol, size=size)
-        line = dict(width=width)
-        return dict(
-            color=plotly_color(edge), symbol=f"{symbol}-thin-open", size=size, line=line
-        )
-    if _is_none(face):
-        # The outline of an open symbol has the color of the marker
+    if symbol in LINE_SYMBOLS.values() or _is_none(face):
+        # The lines of an open symbol have the color of the marker
         line = dict(width=1 if width is None else width)
         return dict(
-            color=plotly_color(edge), symbol=f"{symbol}-open", size=size, line=line
+            color=plotly_color(edge), symbol=_opened(symbol), size=size, line=line
         )
     style = dict(color=plotly_color(face), symbol=symbol, size=size)
     names = ("markerfacecolor", "markeredgecolor", "markeredgewidth")
