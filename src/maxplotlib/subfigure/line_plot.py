@@ -3,6 +3,7 @@ import re
 import matplotlib.pyplot as plt
 import numpy as np
 import plotly.graph_objects as go
+from matplotlib.colors import is_color_like
 
 from maxplotlib.utils import xarray_support
 from maxplotlib.utils.plot_format import apply_plot_format, draws_no_line
@@ -98,6 +99,47 @@ def _flame_frame_colors(kwargs, depths, count, *, css):
     max_depth = int(depths.max()) + 1 if count else 1
     palette = _sample_colormap(colormap, max_depth, css=css)
     return [palette[int(depth) % len(palette)] for depth in depths]
+
+
+#: Matplotlib's line styles in Plotly's words.
+_PLOTLY_DASHES = {
+    "-": "solid",
+    "solid": "solid",
+    "--": "dash",
+    "dashed": "dash",
+    ":": "dot",
+    "dotted": "dot",
+    "-.": "dashdot",
+    "dashdot": "dashdot",
+}
+#: Matplotlib's ``where`` of a step plot as Plotly's line shape.
+_PLOTLY_STEP_SHAPES = {"pre": "vh", "post": "hv", "mid": "hvh"}
+
+
+def _plotly_dash(linestyle, linewidth=None):
+    """Plotly's ``dash`` for a Matplotlib line style.
+
+    A ``(offset, (on, off, ...))`` pattern is scaled by the line width, as in
+    Matplotlib; Plotly has no offset. Any other style is drawn solid.
+    """
+    if isinstance(linestyle, str):
+        return _PLOTLY_DASHES.get(linestyle, "solid")
+    if isinstance(linestyle, (tuple, list)) and len(linestyle) == 2:
+        pattern = linestyle[1]
+        if pattern is not None and len(pattern):
+            scale = 1 if linewidth is None else float(linewidth)
+            return ",".join(f"{float(length) * scale:g}px" for length in pattern)
+    return "solid"
+
+
+def _per_line(values, count, is_single):
+    """One value per line: a single value for all, or a list that repeats."""
+    if values is None or is_single(values):
+        return [values] * count
+    values = list(values)
+    if not values:
+        return [None] * count
+    return [values[index % len(values)] for index in range(count)]
 
 
 def _colormap_to_plotly_colorscale(colormap, steps=17):
@@ -2260,13 +2302,6 @@ class LinePlot:
         - shapes are layout shape dicts to add with fig.add_shape()
         - annotations are layout annotation dicts to add with fig.add_annotation()
         """
-        linestyle_map = {
-            "solid": "solid",
-            "dashed": "dash",
-            "dotted": "dot",
-            "dashdot": "dashdot",
-        }
-
         marker_map = {
             "o": "circle",
             ".": "circle",
@@ -2285,6 +2320,7 @@ class LinePlot:
         shapes: list[dict] = []
         annotations: list[dict] = []
         last_heatmap_idx: int | None = None
+        stackplot_count = 0
         # Set to "overlay" while building traces whenever a bar-like trace
         # positions itself with an explicit base (stacked bars, Gantt rows,
         # flame frames); Plotly's default "group" barmode would re-offset
@@ -2353,6 +2389,15 @@ class LinePlot:
                     return value
             return value
 
+        def line_style(kwargs, default_color=None):
+            """Color, dash and width of a line."""
+            width = kwargs.get("linewidth")
+            return dict(
+                color=plotly_color(kwargs.get("color", default_color)),
+                dash=_plotly_dash(kwargs.get("linestyle"), width),
+                width=width,
+            )
+
         def bar_marker(kwargs):
             """Build a go.Bar marker honoring color, edgecolor and linewidth."""
             marker = dict(color=plotly_color(kwargs.get("color", None)))
@@ -2404,9 +2449,8 @@ class LinePlot:
                     showlegend=bool(kwargs.get("label")) and bool(self._legend),
                     line=dict(
                         color=plotly_color(kwargs.get("color", None)),
-                        dash=linestyle_map.get(
-                            kwargs.get("linestyle", "solid"),
-                            "solid",
+                        dash=_plotly_dash(
+                            kwargs.get("linestyle"), kwargs.get("linewidth")
                         ),
                         width=kwargs.get("linewidth", None),
                     ),
@@ -2582,14 +2626,20 @@ class LinePlot:
                 )
             elif plot_type == "step":
                 kwargs = line["kwargs"]
+                where = kwargs.get("where", "pre")
+                if where not in _PLOTLY_STEP_SHAPES:
+                    raise ValueError(
+                        f"where must be one of {sorted(_PLOTLY_STEP_SHAPES)}, "
+                        f"got {where!r}"
+                    )
                 traces.append(
                     go.Scatter(
                         x=tx(line["x"]),
                         y=ty(line["y"]),
                         mode="lines",
                         line=dict(
-                            shape=kwargs.get("where", "hv"),
-                            color=plotly_color(kwargs.get("color", None)),
+                            shape=_PLOTLY_STEP_SHAPES[where],
+                            **line_style(kwargs),
                         ),
                         name=kwargs.get("label", ""),
                         showlegend=bool(kwargs.get("label")) and bool(self._legend),
@@ -2609,7 +2659,7 @@ class LinePlot:
                         x=x_values,
                         y=y_values,
                         mode="lines",
-                        line=dict(color=plotly_color(kwargs.get("color", None))),
+                        line=line_style(kwargs),
                         name=kwargs.get("label", ""),
                         showlegend=bool(kwargs.get("label")) and bool(self._legend),
                     )
@@ -2662,31 +2712,56 @@ class LinePlot:
                 )
             elif plot_type == "stackplot":
                 kwargs = line["kwargs"]
+                if kwargs.get("baseline", "zero") != "zero":
+                    if allow_unsupported:
+                        continue
+                    raise NotImplementedError(
+                        "Plotly stacks areas from baseline='zero' only; use the "
+                        "matplotlib backend, or pass allow_unsupported=True to "
+                        "skip the plot for Plotly"
+                    )
                 x_values = tx(line["x"])
                 colors = kwargs.get("colors", None)
-                cumulative = np.zeros(len(x_values))
-                for index, values in enumerate(line["ys"]):
-                    next_cumulative = cumulative + np.asarray(values)
+                labels = kwargs.get("labels", ())
+                # Plotly adds up the traces of a group, so each one holds only
+                # its own height, between the edges as they are drawn. Every
+                # call has a group of its own, or it would stand on the last.
+                stackplot_count += 1
+                group = f"stack{stackplot_count}"
+                heights = np.vstack(line["ys"]).astype(float)
+                edges = np.vstack(
+                    [np.zeros(heights.shape[1]), np.cumsum(heights, axis=0)]
+                )
+                edges = np.array([ty(edge) for edge in edges])
+                if np.any(edges[0] != 0):  # the baseline is shifted
+                    traces.append(
+                        go.Scatter(
+                            x=x_values,
+                            y=edges[0],
+                            mode="lines",
+                            stackgroup=group,
+                            fillcolor="rgba(0,0,0,0)",
+                            line=dict(width=0),
+                            hoverinfo="skip",
+                            showlegend=False,
+                        )
+                    )
+                for index, height in enumerate(np.diff(edges, axis=0)):
                     color = (
                         plotly_color(colors[index % len(colors)]) if colors else None
                     )
                     traces.append(
                         go.Scatter(
                             x=x_values,
-                            y=ty(next_cumulative),
+                            y=height,
                             mode="lines",
-                            stackgroup="one",
+                            stackgroup=group,
                             fillcolor=color,
                             line=dict(color=color),
-                            name=(
-                                kwargs.get("labels", [])[index]
-                                if index < len(kwargs.get("labels", []))
-                                else ""
-                            ),
+                            name=labels[index] if index < len(labels) else "",
                             showlegend=bool(self._legend),
                         )
                     )
-                    cumulative = next_cumulative
             elif plot_type == "boxplot":
                 kwargs = line["kwargs"]
                 datasets = (
@@ -2915,8 +2990,8 @@ class LinePlot:
                         mode="lines",
                         line=dict(
                             color=plotly_color(kwargs.get("color", None)),
-                            dash=linestyle_map.get(
-                                kwargs.get("linestyle", "solid"), "solid"
+                            dash=_plotly_dash(
+                                kwargs.get("linestyle"), kwargs.get("linewidth")
                             ),
                             width=kwargs.get("linewidth", None),
                         ),
@@ -3290,8 +3365,8 @@ class LinePlot:
                     showlegend=bool(kwargs.get("label")) and bool(self._legend),
                     line=dict(
                         color=plotly_color(kwargs.get("color", None)),
-                        dash=linestyle_map.get(
-                            kwargs.get("linestyle", "solid"), "solid"
+                        dash=_plotly_dash(
+                            kwargs.get("linestyle"), kwargs.get("linewidth")
                         ),
                         width=kwargs.get("linewidth", None),
                     ),
@@ -3310,20 +3385,61 @@ class LinePlot:
                 traces.append(trace)
             elif plot_type in ("axhline", "axvline", "hlines", "vlines"):
                 kwargs = line["kwargs"]
-                color = plotly_color(kwargs.get("color", kwargs.get("colors", "black")))
-                dash = linestyle_map.get(kwargs.get("linestyle", "solid"), "solid")
-                width = kwargs.get("linewidth", 1)
+                if plot_type in ("hlines", "vlines"):
+                    names = (
+                        ("y", "xmin", "xmax")
+                        if plot_type == "hlines"
+                        else ("x", "ymin", "ymax")
+                    )
+                    positions = np.atleast_1d(line[names[0]])
+                    starts, ends = (
+                        np.broadcast_to(line[name], positions.shape)
+                        for name in names[1:]
+                    )
+                else:
+                    positions = [None]
+                # Matplotlib's plural names give one value per line and repeat
+                count = len(positions)
+                colors = _per_line(
+                    kwargs.get("color", kwargs.get("colors", "black")),
+                    count,
+                    is_color_like,
+                )
+                linestyles = _per_line(
+                    kwargs.get("linestyle", kwargs.get("linestyles")),
+                    count,
+                    lambda style: (
+                        isinstance(style, str)
+                        or (len(style) == 2 and np.isscalar(style[0]))
+                        and not isinstance(style[0], str)
+                    ),
+                )
+                widths = _per_line(
+                    kwargs.get("linewidth", kwargs.get("linewidths", 1)),
+                    count,
+                    np.isscalar,
+                )
+                styles = [
+                    dict(
+                        color=plotly_color(color),
+                        dash=_plotly_dash(linestyle, width),
+                        width=width,
+                    )
+                    for color, linestyle, width in zip(
+                        colors, linestyles, widths, strict=True
+                    )
+                ]
                 # Layout shapes never appear in a Plotly legend, unlike their
                 # Matplotlib equivalents; add a zero-data dummy trace so a
                 # labeled line still shows up.
-                if kwargs.get("label") and self._legend:
+                if kwargs.get("label") and self._legend and styles:
                     traces.append(
                         go.Scatter(
                             x=[None],
                             y=[None],
                             mode="lines",
                             name=kwargs["label"],
-                            line=dict(color=color, dash=dash, width=width),
+                            line=styles[0],
                             showlegend=True,
                         )
                     )
@@ -3336,7 +3452,7 @@ class LinePlot:
                             xref="paper",
                             y0=tys(line["y"]),
                             y1=tys(line["y"]),
-                            line=dict(color=color, dash=dash, width=width),
+                            line=styles[0],
                         )
                     )
                 elif plot_type == "axvline":
@@ -3348,14 +3464,13 @@ class LinePlot:
                             yref="paper",
                             x0=txs(line["x"]),
                             x1=txs(line["x"]),
-                            line=dict(color=color, dash=dash, width=width),
+                            line=styles[0],
                         )
                     )
                 elif plot_type == "hlines":
-                    y_vals = np.atleast_1d(line["y"])
-                    xmins = np.atleast_1d(line["xmin"])
-                    xmaxs = np.atleast_1d(line["xmax"])
-                    for y, xmin, xmax in zip(y_vals, xmins, xmaxs):
+                    for y, xmin, xmax, style in zip(
+                        positions, starts, ends, styles, strict=True
+                    ):
                         shapes.append(
                             dict(
                                 type="line",
@@ -3363,14 +3478,13 @@ class LinePlot:
                                 x1=txs(xmax),
                                 y0=tys(y),
                                 y1=tys(y),
-                                line=dict(color=color, dash=dash, width=width),
+                                line=style,
                             )
                         )
                 elif plot_type == "vlines":
-                    x_vals = np.atleast_1d(line["x"])
-                    ymins = np.atleast_1d(line["ymin"])
-                    ymaxs = np.atleast_1d(line["ymax"])
-                    for x, ymin, ymax in zip(x_vals, ymins, ymaxs):
+                    for x, ymin, ymax, style in zip(
+                        positions, starts, ends, styles, strict=True
+                    ):
                         shapes.append(
                             dict(
                                 type="line",
@@ -3378,7 +3492,7 @@ class LinePlot:
                                 x1=txs(x),
                                 y0=tys(ymin),
                                 y1=tys(ymax),
-                                line=dict(color=color, dash=dash, width=width),
+                                line=style,
                             )
                         )
             elif plot_type in ("axvspan", "axhspan"):
@@ -3460,7 +3574,7 @@ class LinePlot:
                         xref="paper",
                         y0=tys(y0 - slope * x0),
                         y1=tys(y0 + slope * (1 - x0)),
-                        line=dict(color=plotly_color(kwargs.get("color", "black"))),
+                        line=line_style(kwargs, "black"),
                     )
                 )
             elif plot_type in ("text", "annotate"):
