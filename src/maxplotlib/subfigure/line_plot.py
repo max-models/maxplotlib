@@ -1,5 +1,6 @@
 import copy
 import re
+import warnings
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -2326,6 +2327,53 @@ class LinePlot:
         first._plotly_shared_x_limits = twin._plotly_shared_x_limits = limits
         return first, twin
 
+    def _plotly_axline(self, line, index):
+        """The place of an ``axline`` as a Plotly shape, ``None`` if it cannot be drawn.
+
+        The ends of a sloped line depend on the ranges of the axes, which only the canvas
+        knows: the line is kept in ``_plotly_axlines`` under ``index``, on the scale of the
+        screen, and the canvas fills in the ends.
+        """
+        xy1, xy2, slope = line["xy1"], line["xy2"], line["slope"]
+        if (xy2 is None) == (slope is None):
+            raise TypeError("Exactly one of 'xy2' and 'slope' must be given")
+        logs = [self._plotext_axis_scale(axis) == "log" for axis in ("x", "y")]
+        if slope is not None:
+            if {self._xaxis_scale, self._yaxis_scale} - {None, "linear"}:
+                raise TypeError("'slope' cannot be used with non-linear scales")
+            slope = slope * self._yscale / self._xscale
+            if slope == 0:  # x can be a date here
+                y = self._transform_scalar_y(xy1[1])
+                return dict(x0=0, x1=1, xref="x domain", y0=y, y1=y)
+
+        points = [
+            [self._transform_scalar_x(x), self._transform_scalar_y(y)]
+            for x, y in ([xy1] if xy2 is None else [xy1, xy2])
+        ]
+        for point in points:
+            if any(log and value <= 0 for log, value in zip(logs, point, strict=True)):
+                warnings.warn(
+                    f"an axline is left out: its point {tuple(point)} is not on a log axis",
+                    stacklevel=2,
+                )
+                return None
+        screen = [
+            [np.log10(value) if log else value for log, value in zip(logs, point)]
+            for point in points
+        ]
+        if xy2 is not None:
+            dx, dy = np.subtract(screen[1], screen[0])
+            if dx == dy == 0:
+                raise ValueError("Cannot draw a line through two identical points")
+            slope = dy / dx if dx else np.inf
+        x, y = points[0]
+        if slope == 0:
+            return dict(x0=0, x1=1, xref="x domain", y0=y, y1=y)
+        if np.isinf(slope):
+            return dict(x0=x, x1=x, y0=0, y1=1, yref="y domain")
+        self._plotly_axlines[index] = (*screen[0], slope)
+        return {}
+
     def _plotly_domain_values(self, axis, fractions):
         """Return the data values at fractions of an axis with explicit limits.
 
@@ -2470,6 +2518,8 @@ class LinePlot:
         # Positions and labels of the boxes on each axis, which name its ticks
         # unless the user has set them.
         self._plotly_box_ticks = {"x": [], "y": []}
+        # Sloped ``axline``: its index in the shapes, and a point and the slope as drawn.
+        self._plotly_axlines = {}
         # Whether the last image runs from right to left and from top to bottom.
         self._plotly_image_inverted = {"x": None, "y": None}
         # Plotly shapes (unlike traces) don't participate in axis autorange,
@@ -3815,26 +3865,11 @@ class LinePlot:
                 )
             elif plot_type == "axline":
                 kwargs = line["kwargs"]
-                if line["xy2"] is None and line["slope"] is None:
-                    raise ValueError("axline requires xy2 or slope")
-                if line["xy2"] is not None:
-                    x0, y0 = line["xy1"]
-                    x1, y1 = line["xy2"]
-                    slope = (y1 - y0) / (x1 - x0)
-                else:
-                    x0, y0 = line["xy1"]
-                    slope = line["slope"]
-                shapes.append(
-                    dict(
-                        type="line",
-                        x0=0,
-                        x1=1,
-                        xref="x domain",
-                        y0=tys(y0 - slope * x0),
-                        y1=tys(y0 + slope * (1 - x0)),
-                        line=line_style(kwargs, "black"),
+                shape = self._plotly_axline(line, len(shapes))
+                if shape is not None:
+                    shapes.append(
+                        dict(type="line", line=line_style(kwargs, "black"), **shape)
                     )
-                )
             elif plot_type in ("text", "annotate"):
                 kwargs = line["kwargs"]
                 # Matplotlib's ha/va anchor the text block to the (x, y)
