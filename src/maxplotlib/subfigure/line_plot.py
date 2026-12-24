@@ -352,9 +352,8 @@ class LinePlot:
         self._clabel_kwargs: dict | None = None
         self._rasterization_zorder = None
         self._axis_settings: dict = {}
-        self._plotly_shared_x_limits = (
-            None  # set on the copies of a subplot with a twin
-        )
+        # The limits of each axis with those of the subplots that share it, set by the canvas
+        self._plotly_shared_limits: dict = {}
         self._autoscale_settings: dict | None = None
         self._autoscale_view_settings: dict | None = None
         self._relim_settings: dict | None = None
@@ -2293,16 +2292,14 @@ class LinePlot:
                     ends[index] = value
         return ends
 
-    def _plotly_limits(self, axis, limits=(None, None), inverted=False):
+    def _own_plotly_limits(self, axis, limits=(None, None), inverted=False):
         """The values at the left and right (bottom and top) end of a Plotly axis.
 
         ``limits`` and ``inverted`` are the state the settings of this subplot act on: that
-        of the other subplot for an x axis shared with a twin. Returns the values, ``None``
+        of the subplots drawn before it on a shared axis. Returns the values, ``None``
         for an end Plotly finds from the data, and whether the axis was inverted, which only
         an axis with such an end needs to know.
         """
-        if axis == "x" and self._plotly_shared_x_limits is not None:
-            return self._plotly_shared_x_limits
         transform = getattr(self, f"_transform_scalar_{axis}")
         limits = [
             old if new is None else transform(new)
@@ -2313,6 +2310,12 @@ class LinePlot:
             inverted = not inverted
         return limits, inverted
 
+    def _plotly_limits(self, axis):
+        """The limits of a Plotly axis, also those set by subplots that share it."""
+        if axis in self._plotly_shared_limits:
+            return self._plotly_shared_limits[axis]
+        return self._own_plotly_limits(axis)
+
     def _axis_mode(self):
         """The mode set by ``axis()``, such as ``"equal"``, or ``None``."""
         mode = next(iter(self._axis_settings.get("args", ())), None)
@@ -2320,15 +2323,6 @@ class LinePlot:
 
     def _is_axis_hidden(self):
         return self._axis_off or self._axis_mode() in ("off", False)
-
-    def _plotly_with_twin(self, twin):
-        """Copies of this subplot and its twin that agree on the x axis they share."""
-        first, twin = copy.copy(self), copy.copy(twin)
-        scale = twin._xaxis_scale or first._xaxis_scale
-        first._xaxis_scale = twin._xaxis_scale = scale
-        limits = twin._plotly_limits("x", *first._plotly_limits("x"))
-        first._plotly_shared_x_limits = twin._plotly_shared_x_limits = limits
-        return first, twin
 
     def _plotly_axline(self, line, index):
         """The place of an ``axline`` as a Plotly shape, ``None`` if it cannot be drawn.
