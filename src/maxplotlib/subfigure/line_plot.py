@@ -1577,8 +1577,11 @@ class LinePlot:
         Parameters:
         text (str): Annotation text.
         xy (tuple): (x, y) position to annotate.
-        xytext (tuple, optional): (x, y) position for the text.
-        **kwargs: Forwarded to ax.annotate (e.g., arrowprops, fontsize, color).
+        xytext (tuple, optional): (x, y) position for the text. Default: at ``xy``.
+        **kwargs: Forwarded to ax.annotate (e.g., arrowprops, fontsize, color,
+            ha, va). There is an arrow only with ``arrowprops``, which can be
+            empty. With ``textcoords="offset points"``, ``xytext`` is the
+            distance from ``xy``.
         """
         ld = {
             "text": text,
@@ -3890,6 +3893,7 @@ class LinePlot:
                     "top": "top",
                     "bottom": "bottom",
                     "center": "middle",
+                    "center_baseline": "middle",
                     "baseline": "bottom",
                 }
                 font_family = kwargs.get("fontfamily", kwargs.get("family", None))
@@ -3900,6 +3904,12 @@ class LinePlot:
                     size=kwargs.get("fontsize", None),
                     family=font_family,
                     weight=kwargs.get("fontweight", None),
+                )
+                ha = kwargs.get("ha", kwargs.get("horizontalalignment"))
+                va = kwargs.get("va", kwargs.get("verticalalignment"))
+                anchors = dict(
+                    xanchor=ha_to_xanchor.get(ha, "left"),
+                    yanchor=va_to_yanchor.get(va, "bottom"),
                 )
                 if plot_type == "text":
                     transform = kwargs.get("transform", "data")
@@ -3926,32 +3936,41 @@ class LinePlot:
                             y=y,
                             text=text,
                             showarrow=False,
-                            xanchor=ha_to_xanchor.get(kwargs.get("ha"), "left"),
-                            yanchor=va_to_yanchor.get(kwargs.get("va"), "bottom"),
+                            **anchors,
                             font=font,
                             **refs,
                         )
                     )
                 else:
+                    coords = kwargs.get("xycoords", "data")
+                    textcoords = kwargs.get("textcoords") or coords
+                    offset = textcoords in ("offset points", "offset pixels")
+                    if coords != "data" or not (offset or textcoords == "data"):
+                        raise NotImplementedError(
+                            "Plotly places annotations in 'data' coordinates and their "
+                            "text there or at an offset in points or pixels, not "
+                            f"xycoords={coords!r} with textcoords={textcoords!r}"
+                        )
                     x = txs(float(line["xy"][0]))
                     y = tys(float(line["xy"][1]))
-                    ann = dict(
-                        x=x,
-                        y=y,
-                        text=line["text"],
-                        showarrow=kwargs.get("arrowprops", {}) is not None,
-                        arrowhead=2,
-                        ax=0,
-                        ay=-30,
-                        font=font,
-                    )
-                    if line.get("xytext") is not None:
-                        tx_val = txs(float(line["xytext"][0]))
-                        ty_val = tys(float(line["xytext"][1]))
+                    ann = dict(x=x, y=y, text=line["text"], font=font, **anchors)
+                    xytext = line["xytext"]
+                    # As in Matplotlib: an arrow only when asked for, else the text at xytext
+                    ann["showarrow"] = kwargs.get("arrowprops") is not None
+                    if offset:
+                        # From the point, as Matplotlib takes xy for a missing xytext
+                        dx, dy = map(float, line["xy"] if xytext is None else xytext)
                         if ann["showarrow"]:
-                            ann.update(axref="x", ayref="y", ax=tx_val, ay=ty_val)
+                            ann.update(arrowhead=2, ax=dx, ay=-dy)
                         else:
-                            ann.update(x=tx_val, y=ty_val)
+                            ann.update(xshift=dx, yshift=dy)
+                    else:
+                        if xytext is not None:
+                            x, y = txs(float(xytext[0])), tys(float(xytext[1]))
+                        if ann["showarrow"]:
+                            ann.update(arrowhead=2, axref="x", ayref="y", ax=x, ay=y)
+                        else:
+                            ann.update(x=x, y=y)
                     annotations.append(ann)
             elif plot_type == "imshow":
                 kwargs = line["kwargs"]

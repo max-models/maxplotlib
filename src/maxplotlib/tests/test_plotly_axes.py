@@ -47,7 +47,10 @@ DRAWN = {
     "arrow": (lambda ax: ax.arrow(0, 0, 1, 1), ("", "")),
     "quiver": (lambda ax: ax.quiver([0], [0], [1], [1]), ("", "")),
     "annotate": (lambda ax: ax.annotate("t", (0, 0)), ("", "")),
-    "annotate from": (lambda ax: ax.annotate("t", (0, 0), xytext=(1, 1)), ("", "")),
+    "annotate from": (
+        lambda ax: ax.annotate("t", (0, 0), xytext=(1, 1), arrowprops={}),
+        ("", ""),
+    ),
     "text": (lambda ax: ax.text(0.1, 0.1, "t"), ("", "")),
     "text in axes": (
         lambda ax: ax.text(0.1, 0.1, "t", transform="axes"),
@@ -198,9 +201,9 @@ def test_quiver_starts_at_its_points_in_data_coordinates():
     assert {(a.axref, a.ayref, a.text) for a in arrows} == {("x", "y", "")}
 
 
-def test_an_annotation_without_a_place_for_its_text_keeps_a_tail_in_pixels():
+def test_an_annotation_with_its_text_at_an_offset_keeps_a_tail_in_pixels():
     canvas, axes = _grid()
-    axes[1, 1].annotate("t", (0, 0))
+    axes[1, 1].annotate("t", (0, 0), (0, 30), textcoords="offset points", arrowprops={})
 
     (note,) = canvas.get_plotly_fig().layout.annotations
     assert (note.ax, note.ay, note.axref, note.ayref) == (0, -30, None, None)
