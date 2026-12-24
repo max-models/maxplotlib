@@ -23,6 +23,7 @@ from maxplotlib.backends.plotext import PlotextFigure, create_plotext_figure
 from maxplotlib.colors.colors import Color
 from maxplotlib.linestyle.linestyle import Linestyle
 from maxplotlib.subfigure.line_plot import LinePlot
+from maxplotlib.subfigure.plotly_styles import font_style
 from maxplotlib.utils import xarray_support
 from maxplotlib.utils.options import Backends, check_backend
 
@@ -97,7 +98,7 @@ _MATPLOTLIB_LOC_TO_PLOTLY_ANCHOR = {
 }
 
 
-def _plotly_legend_kwargs(legend_kwargs):
+def _plotly_legend_kwargs(legend_kwargs, fontsize):
     """Translate Matplotlib ``ax.legend()`` keywords into Plotly's legend.
 
     Only the settings that map cleanly are translated (position via ``loc``,
@@ -115,7 +116,7 @@ def _plotly_legend_kwargs(legend_kwargs):
     if legend_kwargs.get("title") is not None:
         layout["title"] = dict(text=legend_kwargs["title"])
     if legend_kwargs.get("fontsize") is not None:
-        layout["font"] = dict(size=legend_kwargs["fontsize"])
+        layout["font"] = font_style({"fontsize": legend_kwargs["fontsize"]}, fontsize)
     if legend_kwargs.get("ncol", legend_kwargs.get("ncols", 1)) not in (None, 1):
         layout["orientation"] = "h"
     return layout
@@ -3253,7 +3254,9 @@ class Canvas:
             line_plot = plots[row, col, False]
             twin_subplot = plots.get((row, col, True))
             traces, shapes, annotations = line_plot.plot_plotly(
-                layers=layers, allow_unsupported=allow_unsupported
+                layers=layers,
+                allow_unsupported=allow_unsupported,
+                fontsize=self.fontsize,
             )
             if self._facet:
                 # One legend entry per label across all subplots; clicking it
@@ -3281,7 +3284,9 @@ class Canvas:
 
             if twin_subplot is not None:
                 twin_traces, twin_shapes, twin_annotations = twin_subplot.plot_plotly(
-                    layers=layers, allow_unsupported=allow_unsupported
+                    layers=layers,
+                    allow_unsupported=allow_unsupported,
+                    fontsize=self.fontsize,
                 )
                 for trace in twin_traces:
                     if trace.type in ("pie", "table"):
@@ -3375,7 +3380,7 @@ class Canvas:
             ),
             None,
         )
-        legend_layout = _plotly_legend_kwargs(legend_kwargs)
+        legend_layout = _plotly_legend_kwargs(legend_kwargs, self.fontsize)
         if legend_layout:
             fig.update_layout(legend=legend_layout)
         if self._suptitle:

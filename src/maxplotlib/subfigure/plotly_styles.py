@@ -3,9 +3,12 @@
 ``None`` stands for a color nobody gave: Plotly then takes the next one of its own colors.
 """
 
+import matplotlib as mpl
 import matplotlib.colors as mcolors
 import numpy as np
+from matplotlib.font_manager import weight_dict
 from matplotlib.markers import MarkerStyle
+from matplotlib.text import Text
 
 from maxplotlib.utils.plot_format import draws_no_line
 
@@ -36,6 +39,16 @@ SYMBOLS = {
     "*": "star",
     "D": "diamond",
 }
+
+
+#: Matplotlib's names for each part of a font.
+_FONT_NAMES = {
+    "size": ("fontsize", "size"),
+    "weight": ("fontweight", "weight"),
+    "style": ("fontstyle", "style"),
+    "family": ("fontfamily", "family", "fontname"),
+}
+_FONT_PROPERTIES = ("fontproperties", "font_properties", "font")
 
 
 def plotly_dash(linestyle, linewidth=None):
@@ -301,3 +314,36 @@ def arrow_style(kwargs):
         # 2 is Plotly's width, 0.3 its smallest head
         style.update(arrowwidth=width, arrowsize=max(2 / width, 0.3))
     return style
+
+
+def font_style(kwargs, fontsize):
+    """The font of a text; ``fontsize`` is that of the canvas, for sizes such as "large".
+
+    Matplotlib's own text reads the names. A part nobody gave is left to Plotly, which takes
+    it from the figure.
+    """
+    names = [name for group in _FONT_NAMES.values() for name in group]
+    given = {
+        name: kwargs[name]
+        for name in (*names, *_FONT_PROPERTIES)
+        if kwargs.get(name) is not None
+    }
+    with mpl.rc_context({"font.size": fontsize}):
+        text = Text(**given)
+        values = dict(
+            size=text.get_fontsize(),
+            weight=text.get_fontweight(),
+            # Plotly has no "oblique"
+            style="normal" if text.get_fontstyle() == "normal" else "italic",
+            family=", ".join(text.get_fontfamily()),
+        )
+    if values["weight"] not in ("normal", "bold"):  # the only names of Plotly
+        weight = weight_dict.get(values["weight"], values["weight"])
+        values["weight"] = max(int(weight), 1)
+    has_all = any(name in given for name in _FONT_PROPERTIES)
+    font = {
+        part: values[part]
+        for part, group in _FONT_NAMES.items()
+        if has_all or any(name in given for name in group)
+    }
+    return dict(color=plotly_color(kwargs.get("color")), **font)
