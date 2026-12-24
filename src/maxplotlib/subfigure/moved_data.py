@@ -6,6 +6,8 @@ same place.
 
 import numpy as np
 
+from maxplotlib.subfigure.error_bars import LIMITS
+
 
 def split_datasets(values):
     """The data of each box, violin or row of events, split as Matplotlib does.
@@ -185,6 +187,11 @@ class Move:
         self._plot(line, kwargs)
         self._update(line, self.x.errors, "xerr")
         self._update(line, self.y.errors, "yerr")
+        for axis, scale in (("x", self.x.scale), ("y", self.y.scale)):
+            if scale < 0:  # a lower limit becomes an upper one
+                names = LIMITS[axis]
+                flags = [kwargs.get(name, False) for name in names]
+                kwargs.update(zip(names, reversed(flags), strict=True))
 
     def _stem(self, line, kwargs):
         if kwargs.get("orientation", "vertical") == "horizontal":
