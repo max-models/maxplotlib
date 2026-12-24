@@ -332,17 +332,29 @@ def test_bar_label_without_arguments(method, names, values):
     assert places == list(zip(names, values, strict=True))
 
 
-@pytest.mark.parametrize(
-    ("method", "anchor", "sides"),
-    [("bar", "yanchor", ["bottom", "top"]), ("barh", "xanchor", ["left", "right"])],
-)
-def test_bar_labels_are_beyond_the_end_of_their_bar(method, anchor, sides):
-    canvas, ax = Canvas.subplots()
-    getattr(ax, method)([1, 2], [3, -4])
-    ax.bar_label()
+@pytest.mark.parametrize("direction", ["upright", "inverted", "limits"])
+@pytest.mark.parametrize("method", ["bar", "barh"])
+def test_bar_labels_are_beyond_the_end_of_their_bar(method, direction):
+    axis, anchor, shift, align = (
+        ("y", "yanchor", "yshift", "get_va")
+        if method == "bar"
+        else ("x", "xanchor", "xshift", "get_ha")
+    )
 
-    notes = canvas.get_plotly_fig().layout.annotations
-    assert [note[anchor] for note in notes] == sides
+    def draw(ax):
+        bars = getattr(ax, method)([1, 2], [3, -4])
+        if direction == "inverted":
+            getattr(ax, f"invert_{axis}axis")()
+        elif direction == "limits":
+            getattr(ax, f"set_{axis}lim")(5, -5)
+        ax.bar_label(*([] if bars is None else [bars]), padding=5)
+
+    layout, reference = _axes(draw)
+    drawn = [(note[anchor], note[shift]) for note in layout.annotations]
+    index = 1 if axis == "y" else 0
+    assert drawn == [
+        (getattr(text, align)(), text.xyann[index]) for text in reference.texts
+    ]
 
 
 def test_clabel_without_arguments_labels_the_lines():
@@ -512,6 +524,69 @@ def test_shared_axes_have_the_range_set_in_any_cell(change, cell):
     for axis, ax in zip((layout.yaxis, layout.yaxis2), axes[0], strict=True):
         _assert_as_matplotlib(axis, ax.get_ylim())
     assert _ends(layout.yaxis) == _ends(layout.yaxis2)
+
+
+def _image(ax, **kwargs):
+    ax.imshow(Z, aspect="auto", **kwargs)
+
+
+SHARED_CELLS = {
+    "limits, then an image": (
+        lambda ax: (_image(ax), ax.set_ylim(0, 1)),
+        _image,
+        [True, True],
+    ),
+    "one limit, then an image": (
+        lambda ax: ax.set_ylim(bottom=-3),
+        _image,
+        [True, False],
+    ),
+    "one end in each cell": (
+        lambda ax: ax.set_ylim(bottom=-3),
+        lambda ax: ax.set_ylim(top=5),
+        [True, True],
+    ),
+    "the later limit": (
+        lambda ax: ax.set_ylim(0, 5),
+        lambda ax: ax.set_ylim(0, 7),
+        [True, True],
+    ),
+    "the last image": (
+        _image,
+        lambda ax: _image(ax, origin="lower"),
+        [False, False],
+    ),
+    "an inversion, then an image": (
+        lambda ax: ax.invert_yaxis(),
+        _image,
+        [False, False],
+    ),
+    "an image, then an inversion": (
+        _image,
+        lambda ax: ax.invert_yaxis(),
+        [False, False],
+    ),
+    "two inversions": (
+        lambda ax: ax.invert_yaxis(),
+        lambda ax: ax.invert_yaxis(),
+        [False, False],
+    ),
+}
+
+
+@pytest.mark.parametrize("name", SHARED_CELLS)
+def test_cells_with_shared_axes_agree_as_in_matplotlib(name):
+    first, second, ends = SHARED_CELLS[name]
+    canvas, cells = Canvas.subplots(ncols=2, sharey=True)
+    _, references = plt.subplots(ncols=2, sharey=True)
+    for draw, cell, reference in zip((first, second), cells, references, strict=True):
+        for ax in (cell, reference):
+            ax.plot([0, 1], [0, 1])
+            draw(ax)
+
+    layout = canvas.get_plotly_fig().layout
+    for axis in (layout.yaxis, layout.yaxis2):
+        assert _assert_as_matplotlib(axis, references[0].get_ylim()) == ends
 
 
 def test_web_figures_keep_the_limits():
