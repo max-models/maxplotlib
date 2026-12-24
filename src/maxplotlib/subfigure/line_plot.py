@@ -191,6 +191,32 @@ def _colormap_to_plotly_colorscale(colormap, steps=17):
     return [[float(position), color] for position, color in zip(positions, colors)]
 
 
+def _is_upright_rectangle(patch):
+    from matplotlib.patches import Rectangle
+
+    return isinstance(patch, Rectangle) and patch.get_angle() % 360 == 0
+
+
+def _patch_outline(patch):
+    """The corners of a closed Matplotlib patch in data coordinates, one row each.
+
+    A circle or an ellipse gets enough corners to look round. ``None`` for a patch
+    whose outline is not one closed polygon.
+    """
+    from matplotlib.patches import Arc, Ellipse, Polygon, Rectangle
+
+    if isinstance(patch, Rectangle):
+        corners = [(0, 0), (1, 0), (1, 1), (0, 1)]
+        return patch.get_patch_transform().transform(corners)
+    if isinstance(patch, Ellipse) and not isinstance(patch, Arc):  # and Circle
+        angles = np.linspace(0, 2 * np.pi, 128, endpoint=False)
+        circle = np.column_stack([np.cos(angles), np.sin(angles)])
+        return patch.get_patch_transform().transform(circle)
+    if isinstance(patch, Polygon):
+        return np.asarray(patch.get_xy(), dtype=float)
+    return None
+
+
 def _named_transform(ax, name: str):
     """The Matplotlib transform of a named coordinate system of ``ax``."""
     transforms = {
@@ -3954,10 +3980,19 @@ class LinePlot:
             elif plot_type == "patch":
                 kwargs = line["kwargs"]
                 patch = line["patch"]
-                try:
-                    import matplotlib.patches as mpl_patches
-                except Exception:
-                    mpl_patches = None
+                outline = _patch_outline(patch)
+                if outline is None:
+                    if allow_unsupported:
+                        continue
+                    raise NotImplementedError(
+                        f"Plotly cannot draw a {type(patch).__name__}; use the "
+                        "matplotlib backend, or pass allow_unsupported=True to skip "
+                        "it for Plotly"
+                    )
+                if not len(outline):
+                    continue
+                x_points = [txs(x) for x in outline[:, 0]]
+                y_points = [tys(y) for y in outline[:, 1]]
 
                 def _patch_line_color():
                     return plotly_color(
@@ -3996,17 +4031,32 @@ class LinePlot:
                 if hovertext is None:
                     hovertext = kwargs.get("hovertext")
 
-                def _add_hover_trace(x_pts, y_pts, hovertext=hovertext):
+                if _is_upright_rectangle(patch):
+                    (x0, x1), (y0, y1) = x_points[:2], y_points[1:3]
+                    place = dict(type="rect", x0=x0, y0=y0, x1=x1, y1=y1)
+                else:
+                    points = zip(x_points, y_points, strict=True)
+                    path = "M " + " L ".join(f"{x},{y}" for x, y in points) + " Z"
+                    place = dict(type="path", path=path)
+                shapes.append(
+                    dict(
+                        **place,
+                        line=dict(color=_patch_line_color()),
+                        fillcolor=_patch_fill_color(),
+                        opacity=kwargs.get("alpha", None),
+                    )
+                )
+                patch_bounds_x.extend(x_points)
+                patch_bounds_y.extend(y_points)
+                if hovertext is not None:
                     # Plotly shapes can't show hover info themselves, so an
                     # invisible filled polygon trace is overlaid on top of
                     # the shape's outline to make the whole area hoverable.
-                    if hovertext is None:
-                        return
                     hover_handled_shapes.add(len(shapes) - 1)
                     traces.append(
                         go.Scatter(
-                            x=list(x_pts) + [x_pts[0]],
-                            y=list(y_pts) + [y_pts[0]],
+                            x=x_points + x_points[:1],
+                            y=y_points + y_points[:1],
                             mode="lines",
                             fill="toself",
                             fillcolor="rgba(0,0,0,0)",
@@ -4017,127 +4067,6 @@ class LinePlot:
                             showlegend=False,
                         )
                     )
-
-                if mpl_patches is not None and isinstance(patch, mpl_patches.Rectangle):
-                    x0 = txs(patch.get_x())
-                    y0 = tys(patch.get_y())
-                    x1 = txs(patch.get_x() + patch.get_width())
-                    y1 = tys(patch.get_y() + patch.get_height())
-                    shapes.append(
-                        dict(
-                            type="rect",
-                            x0=x0,
-                            y0=y0,
-                            x1=x1,
-                            y1=y1,
-                            line=dict(color=_patch_line_color()),
-                            fillcolor=_patch_fill_color(),
-                            opacity=kwargs.get("alpha", None),
-                        )
-                    )
-                    patch_bounds_x.extend([x0, x1])
-                    patch_bounds_y.extend([y0, y1])
-                    _add_hover_trace([x0, x1, x1, x0], [y0, y0, y1, y1])
-                elif mpl_patches is not None and isinstance(patch, mpl_patches.Circle):
-                    cx = txs(patch.center[0])
-                    cy = tys(patch.center[1])
-                    rx = abs(txs(patch.center[0] + patch.radius) - cx)
-                    ry = abs(tys(patch.center[1] + patch.radius) - cy)
-                    path = (
-                        f"M {cx - rx},{cy} "
-                        f"A {rx},{ry} 0 1,0 {cx + rx},{cy} "
-                        f"A {rx},{ry} 0 1,0 {cx - rx},{cy} Z"
-                    )
-                    shapes.append(
-                        dict(
-                            type="path",
-                            path=path,
-                            line=dict(color=_patch_line_color()),
-                            fillcolor=_patch_fill_color(),
-                            opacity=kwargs.get("alpha", None),
-                        )
-                    )
-                    patch_bounds_x.extend([cx - rx, cx + rx])
-                    patch_bounds_y.extend([cy - ry, cy + ry])
-                    angles = np.linspace(0, 2 * np.pi, 32, endpoint=False)
-                    _add_hover_trace(cx + rx * np.cos(angles), cy + ry * np.sin(angles))
-                elif mpl_patches is not None and isinstance(patch, mpl_patches.Ellipse):
-                    angle = float(getattr(patch, "angle", 0.0) or 0.0)
-                    if angle == 0.0:
-                        cx = txs(patch.center[0])
-                        cy = tys(patch.center[1])
-                        rx = abs(txs(patch.center[0] + patch.width / 2.0) - cx)
-                        ry = abs(tys(patch.center[1] + patch.height / 2.0) - cy)
-                        path = (
-                            f"M {cx - rx},{cy} "
-                            f"A {rx},{ry} 0 1,0 {cx + rx},{cy} "
-                            f"A {rx},{ry} 0 1,0 {cx - rx},{cy} Z"
-                        )
-                        patch_bounds_x.extend([cx - rx, cx + rx])
-                        patch_bounds_y.extend([cy - ry, cy + ry])
-                        hover_x = cx + rx * np.cos(
-                            np.linspace(0, 2 * np.pi, 32, endpoint=False)
-                        )
-                        hover_y = cy + ry * np.sin(
-                            np.linspace(0, 2 * np.pi, 32, endpoint=False)
-                        )
-                    else:
-                        # A rotated ellipse is no longer axis-aligned once the
-                        # per-axis x/y transforms are applied, so it can't be
-                        # described with a two-arc SVG path; approximate it
-                        # with a sampled polygon instead, computed in data
-                        # space (where the rotation is defined) and then
-                        # transformed point-by-point.
-                        cx0, cy0 = patch.center
-                        a = patch.width / 2.0
-                        b = patch.height / 2.0
-                        theta = np.radians(angle)
-                        t = np.linspace(0, 2 * np.pi, 64, endpoint=False)
-                        ex = a * np.cos(t) * np.cos(theta) - b * np.sin(t) * np.sin(
-                            theta
-                        )
-                        ey = a * np.cos(t) * np.sin(theta) + b * np.sin(t) * np.cos(
-                            theta
-                        )
-                        hover_x = np.array([txs(cx0 + dx) for dx in ex])
-                        hover_y = np.array([tys(cy0 + dy) for dy in ey])
-                        path = (
-                            "M "
-                            + " L ".join(
-                                f"{x},{y}"
-                                for x, y in zip(hover_x, hover_y, strict=False)
-                            )
-                            + " Z"
-                        )
-                        patch_bounds_x.extend(hover_x.tolist())
-                        patch_bounds_y.extend(hover_y.tolist())
-                    shapes.append(
-                        dict(
-                            type="path",
-                            path=path,
-                            line=dict(color=_patch_line_color()),
-                            fillcolor=_patch_fill_color(),
-                            opacity=kwargs.get("alpha", None),
-                        )
-                    )
-                    _add_hover_trace(hover_x, hover_y)
-                elif mpl_patches is not None and isinstance(patch, mpl_patches.Polygon):
-                    pts = patch.get_xy()
-                    if len(pts) >= 2:
-                        pts_t = [(txs(float(x)), tys(float(y))) for x, y in pts]
-                        path = "M " + " L ".join(f"{x},{y}" for x, y in pts_t) + " Z"
-                        shapes.append(
-                            dict(
-                                type="path",
-                                path=path,
-                                line=dict(color=_patch_line_color()),
-                                fillcolor=_patch_fill_color(),
-                                opacity=kwargs.get("alpha", None),
-                            )
-                        )
-                        patch_bounds_x.extend(x for x, _ in pts_t)
-                        patch_bounds_y.extend(y for _, y in pts_t)
-                        _add_hover_trace([x for x, _ in pts_t], [y for _, y in pts_t])
 
                 # Plotly shapes don't participate in legends; add a dummy trace.
                 if patch_label and bool(self._legend):
