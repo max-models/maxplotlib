@@ -17,6 +17,21 @@ from maxplotlib.subfigure.moved_data import (
     is_horizontal,
     split_datasets,
 )
+from maxplotlib.subfigure.plotly_styles import (
+    area_style,
+    arrow_style,
+    bar_style,
+    closed,
+    is_one_color,
+    is_one_linestyle,
+    line_marker,
+    line_mode,
+    line_style,
+    per_item,
+    plotly_color,
+    plotly_dash,
+    points_style,
+)
 from maxplotlib.utils import xarray_support
 from maxplotlib.utils.plot_format import (
     apply_plot_format,
@@ -121,17 +136,6 @@ def _flame_frame_colors(kwargs, depths, count, *, css):
     return [palette[int(depth) % len(palette)] for depth in depths]
 
 
-#: Matplotlib's line styles in Plotly's words.
-_PLOTLY_DASHES = {
-    "-": "solid",
-    "solid": "solid",
-    "--": "dash",
-    "dashed": "dash",
-    ":": "dot",
-    "dotted": "dot",
-    "-.": "dashdot",
-    "dashdot": "dashdot",
-}
 #: Matplotlib's ``where`` of a step plot as Plotly's line shape.
 _PLOTLY_STEP_SHAPES = {"pre": "vh", "post": "hv", "mid": "hvh"}
 
@@ -142,22 +146,6 @@ def _wide_frames(starts, durations):
         return []
     ends = np.concatenate([starts, starts + durations])
     return np.abs(durations) > 0.1 * np.ptp(ends)
-
-
-def _plotly_dash(linestyle, linewidth=None):
-    """Plotly's ``dash`` for a Matplotlib line style.
-
-    A ``(offset, (on, off, ...))`` pattern is scaled by the line width, as in
-    Matplotlib; Plotly has no offset. Any other style is drawn solid.
-    """
-    if isinstance(linestyle, str):
-        return _PLOTLY_DASHES.get(linestyle, "solid")
-    if isinstance(linestyle, (tuple, list)) and len(linestyle) == 2:
-        pattern = linestyle[1]
-        if pattern is not None and len(pattern):
-            scale = 1 if linewidth is None else float(linewidth)
-            return ",".join(f"{float(length) * scale:g}px" for length in pattern)
-    return "solid"
 
 
 def _plotly_arrow(arrowprops, fontsize=None):
@@ -229,16 +217,6 @@ def _plotly_arrow(arrowprops, fontsize=None):
         arrowwidth=width,
         arrowcolor=color,
     )
-
-
-def _per_line(values, count, is_single):
-    """One value per line: a single value for all, or a list that repeats."""
-    if values is None or is_single(values):
-        return [values] * count
-    values = list(values)
-    if not values:
-        return [None] * count
-    return [values[index % len(values)] for index in range(count)]
 
 
 def _colormap_to_plotly_colorscale(colormap, steps=17):
@@ -2618,20 +2596,6 @@ class LinePlot:
         - shapes are layout shape dicts to add with fig.add_shape()
         - annotations are layout annotation dicts to add with fig.add_annotation()
         """
-        marker_map = {
-            "o": "circle",
-            ".": "circle",
-            "s": "square",
-            "^": "triangle-up",
-            "v": "triangle-down",
-            "<": "triangle-left",
-            ">": "triangle-right",
-            "x": "x",
-            "+": "cross",
-            "*": "star",
-            "D": "diamond",
-        }
-
         traces: list[go.BaseTraceType] = []
         shapes: list[dict] = []
         annotations: list[dict] = []
@@ -2686,41 +2650,6 @@ class LinePlot:
             dx, dy = (right - left) / shape[1], (top - bottom) / shape[0]
             return dict(x0=left + dx / 2, y0=bottom + dy / 2, dx=dx, dy=dy)
 
-        def plotly_color(value):
-            if value is None:
-                return None
-            if isinstance(value, np.generic):
-                value = value.item()
-            if isinstance(value, (list, tuple, np.ndarray)):
-                if np.ndim(value) == 2:
-                    return [plotly_color(color) for color in value]
-                arr = np.asarray(value).astype(float).reshape(-1)
-                if arr.size in (3, 4):
-                    rgb = (arr[:3] * 255.0) if np.all(arr[:3] <= 1.0) else arr[:3]
-                    r, g, b = [int(round(float(x))) for x in rgb]
-                    if arr.size == 4:
-                        a = float(arr[3])
-                        if a > 1.0:
-                            a = a / 255.0
-                        return f"rgba({r},{g},{b},{a})"
-                    return f"rgb({r},{g},{b})"
-            if isinstance(value, str):
-                lowered = value.strip().lower()
-                if lowered.startswith(("#", "rgb", "hsl", "hwb", "lab", "lch", "ok")):
-                    return value
-                # Matplotlib color spellings Plotly does not accept, such as
-                # "tab:blue", "C0" or the single-letter shorthands. CSS named
-                # colors are passed through unchanged.
-                import matplotlib.colors as mcolors
-
-                if lowered in mcolors.CSS4_COLORS:
-                    return value
-                try:
-                    return mcolors.to_hex(value, keep_alpha=False)
-                except ValueError:
-                    return value
-            return value
-
         def color_scale(kwargs):
             """Colormap, limits and colorbar of a heatmap-like trace."""
             return dict(
@@ -2729,31 +2658,6 @@ class LinePlot:
                 zmax=kwargs.get("vmax"),
                 showscale=kwargs.get("colorbar", True),
             )
-
-        def line_style(kwargs, default_color=None):
-            """Color, dash and width of a line."""
-            width = kwargs.get("linewidth")
-            return dict(
-                color=plotly_color(kwargs.get("color", default_color)),
-                dash=_plotly_dash(kwargs.get("linestyle"), width),
-                width=width,
-            )
-
-        def bar_marker(kwargs):
-            """Build a go.Bar marker honoring color, edgecolor and linewidth."""
-            marker = dict(color=plotly_color(kwargs.get("color", None)))
-            edgecolor = kwargs.get("edgecolor", kwargs.get("edgecolors", None))
-            linewidth = kwargs.get("linewidth", kwargs.get("linewidths", None))
-            if edgecolor is not None or linewidth is not None:
-                marker["line"] = dict(
-                    color=plotly_color(edgecolor) if edgecolor is not None else None,
-                    width=(
-                        linewidth
-                        if linewidth is not None
-                        else (1 if edgecolor is not None else None)
-                    ),
-                )
-            return marker
 
         for line in self._iter_layer_lines(layers=layers):
             plot_type = line["plot_type"]
@@ -2778,74 +2682,49 @@ class LinePlot:
             shape_start = len(shapes)
             if plot_type == "plot":
                 kwargs = line["kwargs"]
-                marker = kwargs.get("marker")
-                mode = "lines+markers" if marker is not None else "lines"
-                if draws_no_line(kwargs.get("linestyle", "solid")):
-                    mode = "markers" if marker is not None else "none"
                 trace = go.Scatter(
                     x=tx(line["x"]),
                     y=ty(line["y"]),
-                    mode=mode,
+                    mode=line_mode(kwargs),
                     name=kwargs.get("label", ""),
                     showlegend=bool(kwargs.get("label")) and bool(self._legend),
-                    line=dict(
-                        color=plotly_color(kwargs.get("color", None)),
-                        dash=_plotly_dash(
-                            kwargs.get("linestyle"), kwargs.get("linewidth")
-                        ),
-                        width=kwargs.get("linewidth", None),
-                    ),
-                    marker=(
-                        dict(
-                            color=plotly_color(kwargs.get("color", None)),
-                            symbol=marker_map.get(marker, "circle"),
-                            size=kwargs.get("markersize", None),
-                        )
-                        if marker is not None
-                        else None
-                    ),
+                    line=line_style(kwargs),
+                    marker=line_marker(kwargs),
+                    opacity=kwargs.get("alpha"),
                 )
                 traces.append(trace)
             elif plot_type == "scatter":
                 kwargs = line["kwargs"]
-                marker = kwargs.get("marker", "circle")
                 # ``c`` is Matplotlib's value-per-point coloring; a plain
                 # ``color`` still wins if both are given, matching ax.scatter.
                 c_values = kwargs.get("c")
-                if kwargs.get("color") is not None or c_values is None:
-                    marker_color = plotly_color(kwargs.get("color", None))
-                    colorscale = None
-                elif np.ndim(c_values) == 2:
-                    marker_color = plotly_color(c_values)
-                    colorscale = None
-                else:
-                    if isinstance(c_values, str) or (
-                        np.ndim(c_values) > 0
-                        and not np.issubdtype(np.asarray(c_values).dtype, np.number)
-                    ):
-                        marker_color = plotly_color(c_values)
-                        colorscale = None
-                    else:
-                        marker_color = np.asarray(c_values, dtype=float).tolist()
-                        colorscale = _colormap_to_plotly_colorscale(
-                            kwargs.get("cmap", "viridis")
-                        )
+                mapped = None
                 if c_values is not None and kwargs.get("norm") is not None:
                     from matplotlib.cm import ScalarMappable
 
-                    mapped = ScalarMappable(
+                    mapper = ScalarMappable(
                         norm=kwargs["norm"], cmap=kwargs.get("cmap", "viridis")
                     )
-                    marker_color = plotly_color(mapped.to_rgba(np.ma.asarray(c_values)))
-                    colorscale = None
+                    rgba = mapper.to_rgba(np.ma.asarray(c_values))
+                    mapped = dict(color=plotly_color(rgba))
+                elif (
+                    c_values is not None
+                    and kwargs.get("color") is None
+                    and np.ndim(c_values) == 1
+                    and np.issubdtype(np.asarray(c_values).dtype, np.number)
+                ):
+                    mapped = dict(
+                        color=np.asarray(c_values, dtype=float).tolist(),
+                        colorscale=_colormap_to_plotly_colorscale(
+                            kwargs.get("cmap", "viridis")
+                        ),
+                        cmin=kwargs.get("vmin", None),
+                        cmax=kwargs.get("vmax", None),
+                    )
+                has_scale = mapped is not None and "colorscale" in mapped
                 marker_dict = dict(
-                    color=marker_color,
-                    colorscale=colorscale,
-                    cmin=kwargs.get("vmin", None),
-                    cmax=kwargs.get("vmax", None),
-                    showscale=(colorscale is not None)
-                    and bool(kwargs.get("colorbar", False)),
-                    symbol=marker_map.get(marker, marker),
+                    **points_style(kwargs, np.size(line["x"]), mapped),
+                    showscale=has_scale and bool(kwargs.get("colorbar", False)),
                     size=(
                         np.sqrt(np.asarray(kwargs["s"])) * (96 / 72)
                         if kwargs.get("s") is not None
@@ -2853,25 +2732,6 @@ class LinePlot:
                     ),
                     opacity=kwargs.get("alpha", None),
                 )
-                edgecolor = kwargs.get("edgecolors", kwargs.get("edgecolor"))
-                linewidth = kwargs.get("linewidths", kwargs.get("linewidth"))
-                if edgecolor is not None or linewidth is not None:
-                    marker_dict["line"] = dict(
-                        color=(
-                            plotly_color(edgecolor) if edgecolor is not None else None
-                        ),
-                        width=linewidth if linewidth is not None else 1,
-                    )
-                if (
-                    isinstance(kwargs.get("facecolors"), str)
-                    and kwargs["facecolors"] == "none"
-                ):
-                    symbol = marker_dict["symbol"]
-                    if isinstance(symbol, str) and not symbol.endswith("-open"):
-                        marker_dict["symbol"] = symbol + "-open"
-                    marker_dict["color"] = (
-                        plotly_color(edgecolor) if edgecolor is not None else "black"
-                    )
                 trace = go.Scatter(
                     x=tx(line["x"]),
                     y=ty(line["y"]),
@@ -2881,7 +2741,7 @@ class LinePlot:
                     marker=marker_dict,
                 )
                 traces.append(trace)
-                if colorscale is not None:
+                if has_scale:
                     last_heatmap_idx = len(traces) - 1
             elif plot_type == "bar":
                 kwargs = line["kwargs"]
@@ -2897,7 +2757,7 @@ class LinePlot:
                     orientation="v",
                     name=kwargs.get("label", ""),
                     showlegend=bool(kwargs.get("label")) and bool(self._legend),
-                    marker=bar_marker(kwargs),
+                    marker=bar_style(kwargs, np.size(line["x"])),
                     opacity=kwargs.get("alpha", None),
                     offsetgroup=kwargs.get("offsetgroup", None),
                 )
@@ -2917,7 +2777,7 @@ class LinePlot:
                         orientation="h",
                         name=kwargs.get("label", ""),
                         showlegend=bool(kwargs.get("label")) and bool(self._legend),
-                        marker=bar_marker(kwargs),
+                        marker=bar_style(kwargs, np.size(line["y"])),
                         opacity=kwargs.get("alpha", None),
                         offsetgroup=kwargs.get("offsetgroup", None),
                     )
@@ -2955,13 +2815,7 @@ class LinePlot:
                         ),
                         name=kwargs.get("label", ""),
                         showlegend=bool(kwargs.get("label")) and bool(self._legend),
-                        marker=dict(
-                            color=plotly_color(kwargs.get("color", None)),
-                            line=dict(
-                                color=plotly_color(kwargs.get("edgecolor", None)),
-                                width=kwargs.get("linewidth", None),
-                            ),
-                        ),
+                        marker=bar_style(kwargs, 1),
                         opacity=kwargs.get("alpha", None),
                     )
                 )
@@ -2977,11 +2831,13 @@ class LinePlot:
                     go.Scatter(
                         x=tx(line["x"]),
                         y=ty(line["y"]),
-                        mode="lines",
+                        mode=line_mode(kwargs),
                         line=dict(
                             shape=_PLOTLY_STEP_SHAPES[where],
                             **line_style(kwargs),
                         ),
+                        marker=line_marker(kwargs),
+                        opacity=kwargs.get("alpha"),
                         name=kwargs.get("label", ""),
                         showlegend=bool(kwargs.get("label")) and bool(self._legend),
                     )
@@ -3007,7 +2863,9 @@ class LinePlot:
                 )
             elif plot_type == "broken_barh":
                 kwargs = line["kwargs"]
-                for start, width in line["xranges"]:
+                for index, (start, width) in enumerate(line["xranges"]):
+                    face, outline = area_style(kwargs, index)
+                    outline.pop("dash", None)  # Plotly's bars have none
                     traces.append(
                         go.Bar(
                             x=[width],
@@ -3015,7 +2873,10 @@ class LinePlot:
                             base=[txs(start)],
                             orientation="h",
                             width=line["yrange"][1],
-                            marker_color=plotly_color(kwargs.get("color", None)),
+                            # Else the ranges would stand side by side as a group
+                            offset=-line["yrange"][1] / 2,
+                            marker=dict(color=face, line=outline),
+                            opacity=kwargs.get("alpha"),
                             showlegend=False,
                         )
                     )
@@ -3062,7 +2923,7 @@ class LinePlot:
                         "skip the plot for Plotly"
                     )
                 x_values = tx(line["x"])
-                colors = kwargs.get("colors", None)
+                styles = {"facecolor": kwargs.get("colors"), **kwargs}
                 labels = kwargs.get("labels", ())
                 # Plotly adds up the traces of a group, so each one holds only
                 # its own height, between the edges as they are drawn. Every
@@ -3088,17 +2949,17 @@ class LinePlot:
                         )
                     )
                 for index, height in enumerate(np.diff(edges, axis=0)):
-                    color = (
-                        plotly_color(colors[index % len(colors)]) if colors else None
-                    )
+                    # Plotly draws the outline along the top of a layer only
+                    face, outline = area_style(styles, index, color_wins=True)
                     traces.append(
                         go.Scatter(
                             x=x_values,
                             y=height,
                             mode="lines",
                             stackgroup=group,
-                            fillcolor=color,
-                            line=dict(color=color),
+                            fillcolor=face,
+                            line=outline,
+                            opacity=kwargs.get("alpha"),
                             name=labels[index] if index < len(labels) else "",
                             showlegend=bool(self._legend),
                         )
@@ -3206,7 +3067,7 @@ class LinePlot:
                     style = dict(
                         color=plotly_color(row.get_colors()[0]),
                         width=float(row.get_linewidth()),
-                        dash=_plotly_dash(row.get_linestyle()[0]),
+                        dash=plotly_dash(row.get_linestyle()[0]),
                     )
                     for (x0, y0), (x1, y1) in segments:
                         shapes.append(
@@ -3408,7 +3269,7 @@ class LinePlot:
                         mode="lines",
                         line=dict(
                             color=plotly_color(kwargs.get("color", None)),
-                            dash=_plotly_dash(
+                            dash=plotly_dash(
                                 kwargs.get("linestyle"), kwargs.get("linewidth")
                             ),
                             width=kwargs.get("linewidth", None),
@@ -3595,7 +3456,7 @@ class LinePlot:
                     orientation="h",
                     name=kwargs.get("label", ""),
                     showlegend=bool(kwargs.get("label")) and bool(self._legend),
-                    marker=bar_marker(kwargs),
+                    marker=bar_style(kwargs, len(tasks)),
                     opacity=kwargs.get("alpha", None),
                 )
                 traces.append(trace)
@@ -3691,15 +3552,16 @@ class LinePlot:
                 else:
                     y2 = ty(line["y2"])
 
-                color = plotly_color(kwargs.get("color", kwargs.get("facecolor", None)))
+                face, outline = area_style(kwargs)
                 alpha = kwargs.get("alpha", 0.3)
                 fill_trace = go.Scatter(
-                    x=np.concatenate([x, x[::-1]]),
-                    y=np.concatenate([y1, y2[::-1]]),
+                    x=closed(np.concatenate([x, x[::-1]]), outline),
+                    y=closed(np.concatenate([y1, y2[::-1]]), outline),
+                    mode="lines",
                     fill="toself",
-                    fillcolor=color,
+                    fillcolor=face,
                     opacity=alpha,
-                    line=dict(color="rgba(0,0,0,0)"),
+                    line=outline,
                     name=kwargs.get("label", ""),
                     showlegend=bool(kwargs.get("label")) and bool(self._legend),
                 )
@@ -3717,15 +3579,16 @@ class LinePlot:
                     x2 = np.full_like(y, float(txs(x2)), dtype=float)
                 else:
                     x2 = tx(x2)
-                color = plotly_color(kwargs.get("color", kwargs.get("facecolor", None)))
+                face, outline = area_style(kwargs)
                 traces.append(
                     go.Scatter(
-                        x=np.concatenate([x1, x2[::-1]]),
-                        y=np.concatenate([y, y[::-1]]),
+                        x=closed(np.concatenate([x1, x2[::-1]]), outline),
+                        y=closed(np.concatenate([y, y[::-1]]), outline),
+                        mode="lines",
                         fill="toself",
-                        fillcolor=color,
+                        fillcolor=face,
                         opacity=kwargs.get("alpha", 0.3),
-                        line=dict(color="rgba(0,0,0,0)"),
+                        line=outline,
                         name=kwargs.get("label", ""),
                         showlegend=bool(kwargs.get("label")) and bool(self._legend),
                     )
@@ -3734,22 +3597,16 @@ class LinePlot:
                 kwargs = line["kwargs"]
                 polygon_args = line["args"]
                 for index in range(0, len(polygon_args), 2):
-                    x_values = tx(polygon_args[index])
-                    y_values = ty(polygon_args[index + 1])
+                    face, outline = area_style(kwargs)
                     traces.append(
                         go.Scatter(
-                            x=x_values,
-                            y=y_values,
+                            x=closed(tx(polygon_args[index]), outline),
+                            y=closed(ty(polygon_args[index + 1]), outline),
+                            mode="lines",
                             fill="toself",
-                            fillcolor=plotly_color(
-                                kwargs.get("color", kwargs.get("facecolor", None))
-                            ),
+                            fillcolor=face,
                             opacity=kwargs.get("alpha", None),
-                            line=dict(
-                                color=plotly_color(
-                                    kwargs.get("edgecolor", kwargs.get("color", None))
-                                )
-                            ),
+                            line=outline,
                             name=kwargs.get("label", ""),
                             showlegend=bool(kwargs.get("label"))
                             and bool(self._legend)
@@ -3758,10 +3615,6 @@ class LinePlot:
                     )
             elif plot_type == "errorbar":
                 kwargs = line["kwargs"]
-                marker = kwargs.get("marker")
-                mode = "lines+markers" if marker is not None else "lines"
-                if kwargs.get("linestyle") in ("None", "", " "):
-                    mode = "markers" if marker is not None else "none"
                 x_vals = tx(line["x"])
                 y_vals = ty(line["y"])
                 yerr = line.get("yerr")
@@ -3800,25 +3653,12 @@ class LinePlot:
                 trace = go.Scatter(
                     x=x_vals,
                     y=y_vals,
-                    mode=mode,
+                    mode=line_mode(kwargs),
                     name=kwargs.get("label", ""),
                     showlegend=bool(kwargs.get("label")) and bool(self._legend),
-                    line=dict(
-                        color=plotly_color(kwargs.get("color", None)),
-                        dash=_plotly_dash(
-                            kwargs.get("linestyle"), kwargs.get("linewidth")
-                        ),
-                        width=kwargs.get("linewidth", None),
-                    ),
-                    marker=(
-                        dict(
-                            color=plotly_color(kwargs.get("color", None)),
-                            symbol=marker_map.get(marker, "circle"),
-                            size=kwargs.get("markersize", None),
-                        )
-                        if marker is not None
-                        else None
-                    ),
+                    line=line_style(kwargs),
+                    marker=line_marker(kwargs),
+                    opacity=kwargs.get("alpha"),
                     error_y=error_spec(yerr),
                     error_x=error_spec(xerr),
                 )
@@ -3840,22 +3680,17 @@ class LinePlot:
                     positions = [None]
                 # Matplotlib's plural names give one value per line and repeat
                 count = len(positions)
-                colors = _per_line(
+                colors = per_item(
                     kwargs.get("color", kwargs.get("colors", "black")),
                     count,
-                    # any string: Plotly takes CSS colors that Matplotlib does not
-                    lambda color: isinstance(color, str) or is_color_like(color),
+                    is_one_color,
                 )
-                linestyles = _per_line(
+                linestyles = per_item(
                     kwargs.get("linestyle", kwargs.get("linestyles")),
                     count,
-                    lambda style: (
-                        isinstance(style, str)
-                        or (len(style) == 2 and np.isscalar(style[0]))
-                        and not isinstance(style[0], str)
-                    ),
+                    is_one_linestyle,
                 )
-                widths = _per_line(
+                widths = per_item(
                     kwargs.get("linewidth", kwargs.get("linewidths", 1)),
                     count,
                     np.isscalar,
@@ -3863,7 +3698,7 @@ class LinePlot:
                 styles = [
                     dict(
                         color=plotly_color(color),
-                        dash=_plotly_dash(linestyle, width),
+                        dash=plotly_dash(linestyle, width),
                         width=width,
                     )
                     for color, linestyle, width in zip(
@@ -3938,12 +3773,12 @@ class LinePlot:
                         )
             elif plot_type in ("axvspan", "axhspan"):
                 kwargs = line["kwargs"]
-                color = plotly_color(kwargs.get("color", kwargs.get("facecolor", None)))
+                face, outline = area_style(kwargs, color_wins=True)
                 span_shape = dict(
                     type="rect",
-                    fillcolor=color,
+                    fillcolor=face,
                     opacity=kwargs.get("alpha", 0.3),
-                    line=dict(width=0),
+                    line=outline,
                 )
                 if plot_type == "axvspan":
                     span_shape.update(
@@ -3970,7 +3805,7 @@ class LinePlot:
                             mode="markers",
                             name=kwargs["label"],
                             marker=dict(
-                                color=color,
+                                color=face,
                                 opacity=kwargs.get("alpha", 0.3),
                                 symbol="square",
                                 size=12,
@@ -3993,7 +3828,7 @@ class LinePlot:
                         text="",
                         showarrow=True,
                         arrowhead=kwargs.get("arrowhead", 2),
-                        arrowcolor=plotly_color(kwargs.get("color", "black")),
+                        **arrow_style(kwargs),
                     )
                 )
             elif plot_type == "axline":

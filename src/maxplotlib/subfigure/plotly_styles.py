@@ -1,0 +1,303 @@
+"""Matplotlib's colors, line styles, edges and markers in Plotly's words.
+
+``None`` stands for a color nobody gave: Plotly then takes the next one of its own colors.
+"""
+
+import matplotlib.colors as mcolors
+import numpy as np
+from matplotlib.markers import MarkerStyle
+
+from maxplotlib.utils.plot_format import draws_no_line
+
+TRANSPARENT = "rgba(0,0,0,0)"
+
+#: Matplotlib's line styles in Plotly's words.
+_DASHES = {
+    "-": "solid",
+    "solid": "solid",
+    "--": "dash",
+    "dashed": "dash",
+    ":": "dot",
+    "dotted": "dot",
+    "-.": "dashdot",
+    "dashdot": "dashdot",
+}
+#: Matplotlib's markers as Plotly's symbols.
+SYMBOLS = {
+    "o": "circle",
+    ".": "circle",
+    "s": "square",
+    "^": "triangle-up",
+    "v": "triangle-down",
+    "<": "triangle-left",
+    ">": "triangle-right",
+    "x": "x",
+    "+": "cross",
+    "*": "star",
+    "D": "diamond",
+}
+
+
+def plotly_dash(linestyle, linewidth=None):
+    """Plotly's ``dash`` for a Matplotlib line style.
+
+    A ``(offset, (on, off, ...))`` pattern is scaled by the line width, as in
+    Matplotlib; Plotly has no offset. Any other style is drawn solid.
+    """
+    if isinstance(linestyle, str):
+        return _DASHES.get(linestyle, "solid")
+    if isinstance(linestyle, (tuple, list)) and len(linestyle) == 2:
+        pattern = linestyle[1]
+        if pattern is not None and len(pattern):
+            scale = 1 if linewidth is None else float(linewidth)
+            return ",".join(f"{float(length) * scale:g}px" for length in pattern)
+    return "solid"
+
+
+def is_one_color(color):
+    """Whether this is one color, not a list with one per bar, point or line."""
+    # Any string, as Plotly takes CSS colors that Matplotlib does not know
+    if isinstance(color, str) or mcolors.is_color_like(color):
+        return True
+    return len(color) in (3, 4) and all(
+        np.isscalar(part) and not isinstance(part, str) for part in color
+    )
+
+
+def is_one_linestyle(style):
+    """Whether this is one line style, a name or ``(offset, pattern)``, not a list."""
+    return isinstance(style, str) or (
+        len(style) == 2 and np.isscalar(style[0]) and not isinstance(style[0], str)
+    )
+
+
+def per_item(values, count, is_single):
+    """One value per line, bar or point: a single value for all, or a list that repeats."""
+    if values is None or is_single(values):
+        return [values] * count
+    values = list(values)
+    if not values:
+        return [None] * count
+    return [values[index % len(values)] for index in range(count)]
+
+
+def plotly_color(value):
+    """A color, or a list of them, as Plotly reads it; names of CSS stay as they are."""
+    if value is None:
+        return None
+    if isinstance(value, np.generic):
+        value = value.item()
+    if isinstance(value, (list, tuple, np.ndarray)):
+        if len(value) == 2 and isinstance(value[0], str) and np.isreal(value[1]):
+            return plotly_color(mcolors.to_rgba(*value))  # (color, alpha)
+        if len(value) and not is_one_color(value):
+            return [plotly_color(color) for color in value]
+        arr = np.asarray(value).astype(float).reshape(-1)
+        if arr.size in (3, 4):
+            rgb = (arr[:3] * 255.0) if np.all(arr[:3] <= 1.0) else arr[:3]
+            r, g, b = [int(round(float(x))) for x in rgb]
+            if arr.size == 4:
+                a = float(arr[3])
+                if a > 1.0:
+                    a = a / 255.0
+                return f"rgba({r},{g},{b},{a})"
+            return f"rgb({r},{g},{b})"
+    if isinstance(value, str):
+        lowered = value.strip().lower()
+        if lowered == "none":
+            return TRANSPARENT
+        if lowered.startswith(("#", "rgb", "hsl", "hwb", "lab", "lch", "ok")):
+            return value
+        # Matplotlib color spellings Plotly does not accept, such as
+        # "tab:blue", "C0" or the single-letter shorthands. CSS named
+        # colors are passed through unchanged.
+        if lowered in mcolors.CSS4_COLORS:
+            return value
+        try:
+            return mcolors.to_hex(value, keep_alpha=False)
+        except ValueError:
+            return value
+    return value
+
+
+def _given(kwargs, *names):
+    """The first of these values that is set."""
+    return next((kwargs[name] for name in names if kwargs.get(name) is not None), None)
+
+
+def _is_none(color):
+    return isinstance(color, str) and color.strip().lower() == "none"
+
+
+def _colors(values, count):
+    """One Plotly color, or a list with one per bar or point."""
+    if values is None or is_one_color(values):
+        return plotly_color(values)
+    return [plotly_color(color) for color in per_item(values, count, is_one_color)]
+
+
+def _widths(values, count):
+    if values is None:
+        return 1  # Matplotlib's
+    return values if np.isscalar(values) else per_item(values, count, np.isscalar)
+
+
+def line_style(kwargs, default_color=None):
+    """Color, dash and width of a line."""
+    width = kwargs.get("linewidth")
+    return dict(
+        color=plotly_color(kwargs.get("color", default_color)),
+        dash=plotly_dash(kwargs.get("linestyle"), width),
+        width=width,
+    )
+
+
+def area_style(kwargs, index=0, *, color_wins=False):
+    """The fill color and the outline of the area with this number.
+
+    In Matplotlib ``color`` is for both, and either gives way to the name of its own part or
+    (``color_wins``) not. Without an edge color the area has no outline, whatever its line
+    width. A list has one value per area.
+    """
+
+    def pick(is_single, *names):
+        return per_item(_given(kwargs, *names), index + 1, is_single)[index]
+
+    names = ("color",), ("facecolor", "facecolors"), ("edgecolor", "edgecolors")
+    color, face, edge = (pick(is_one_color, *group) for group in names)
+    if color is not None:
+        face = color if color_wins or face is None else face
+        edge = color if color_wins or edge is None else edge
+    if isinstance(edge, str) and edge == "face":
+        edge = face
+    linestyle = pick(is_one_linestyle, "linestyle", "linestyles")
+    width = pick(np.isscalar, "linewidth", "linewidths")
+    if edge is None or _is_none(edge) or draws_no_line(linestyle):
+        return plotly_color(face), dict(width=0)
+    width = 1 if width is None else width
+    return plotly_color(face), dict(
+        color=plotly_color(edge), dash=plotly_dash(linestyle, width), width=width
+    )
+
+
+def closed(values, outline):
+    """The corners of an area, the first one again at the end when it has an outline."""
+    values = np.asarray(values)
+    return np.concatenate([values, values[:1]]) if outline["width"] else values
+
+
+def bar_style(kwargs, count):
+    """The marker of a bar trace. ``color`` is for the inside; Plotly's bars have no dashes."""
+    marker = dict(color=_colors(_given(kwargs, "facecolor", "color"), count))
+    edge = _given(kwargs, "edgecolor", "edgecolors")
+    if edge is not None:  # else Matplotlib draws no edge, whatever its width
+        width = _given(kwargs, "linewidth", "linewidths")
+        marker["line"] = dict(color=_colors(edge, count), width=_widths(width, count))
+    return marker
+
+
+def points_style(kwargs, count, mapped=None):
+    """Symbol, color and outline of the points of a scatter plot.
+
+    ``mapped`` holds the values and the color scale of points colored by a value.
+    """
+    marker = kwargs.get("marker", "circle")
+    symbol = SYMBOLS.get(marker, marker)
+    face = _given(kwargs, "facecolor", "facecolors", "color")
+    if kwargs.get("c") is not None and kwargs.get("color") is None:
+        face = kwargs["c"]
+    edge = _given(kwargs, "edgecolor", "edgecolors", "color")
+    width = _given(kwargs, "linewidth", "linewidths")
+
+    if mapped is None and _is_none(face):
+        # The outline of an open symbol has the color of the marker
+        if edge is None or (isinstance(edge, str) and edge == "face"):
+            edge = "none"
+        if isinstance(symbol, str) and not symbol.endswith("-open"):
+            symbol += "-open"
+        style = dict(symbol=symbol, color=_colors(edge, count))
+        if width is not None:
+            style["line"] = dict(width=_widths(width, count))
+        return style
+
+    style = dict(symbol=symbol, **(mapped or dict(color=_colors(face, count))))
+    if edge is None or (isinstance(edge, str) and edge == "face"):
+        # Matplotlib's outline has the color of the point. Without a color given that is
+        # the next one of Plotly, which has no name: no outline then.
+        if width is not None and style["color"] is not None:
+            style["line"] = dict(**(mapped or dict(color=style["color"])))
+    else:
+        style["line"] = dict(color=_colors(edge, count))
+    if "line" in style:
+        style["line"]["width"] = _widths(width, count)
+    return style
+
+
+def line_marker(kwargs):
+    """The markers on a line, or ``None`` for a line without."""
+    marker = kwargs.get("marker")
+    if marker is None or draws_no_line(marker):
+        return None
+    symbol = SYMBOLS.get(marker, "circle")
+    size, width = kwargs.get("markersize"), kwargs.get("markeredgewidth")
+
+    def color_of(name):
+        color = kwargs.get(name)
+        is_line_color = color is None or (isinstance(color, str) and color == "auto")
+        return kwargs.get("color") if is_line_color else color
+
+    face, edge = color_of("markerfacecolor"), color_of("markeredgecolor")
+    if marker in SYMBOLS and not MarkerStyle(marker).is_filled():  # "x" and "+"
+        if width is None:
+            return dict(color=plotly_color(edge), symbol=symbol, size=size)
+        line = dict(width=width)
+        return dict(
+            color=plotly_color(edge), symbol=f"{symbol}-thin-open", size=size, line=line
+        )
+    if _is_none(face):
+        # The outline of an open symbol has the color of the marker
+        line = dict(width=1 if width is None else width)
+        return dict(
+            color=plotly_color(edge), symbol=f"{symbol}-open", size=size, line=line
+        )
+    style = dict(color=plotly_color(face), symbol=symbol, size=size)
+    names = ("markerfacecolor", "markeredgecolor", "markeredgewidth")
+    # Without any color, the outline would be dark instead of Plotly's next color
+    if _given(kwargs, *names) is not None and (face is not None or edge is not None):
+        style["line"] = dict(
+            color=plotly_color(edge), width=1 if width is None else width
+        )
+    return style
+
+
+def line_mode(kwargs):
+    """Plotly's ``mode`` for a line with or without markers."""
+    has_marker = line_marker(kwargs) is not None
+    if draws_no_line(kwargs.get("linestyle", "solid")):
+        return "markers" if has_marker else "none"
+    return "lines+markers" if has_marker else "lines"
+
+
+def arrow_style(kwargs):
+    """Color, width and opacity of ``arrow``, for which Plotly has one color.
+
+    ``color`` wins as in Matplotlib, then the inside, which is most of the arrow, then the
+    edge. The head keeps its size when the line gets wider.
+    """
+    face, edge = _given(kwargs, "facecolor"), _given(kwargs, "edgecolor")
+    color = next(
+        (
+            c
+            for c in (kwargs.get("color"), face, edge)
+            if c is not None and not _is_none(c)
+        ),
+        None,
+    )
+    if color is None:
+        color = "black" if edge is None else "none"
+    style = dict(arrowcolor=plotly_color(color), opacity=kwargs.get("alpha"))
+    if kwargs.get("linewidth") is not None:
+        width = max(float(kwargs["linewidth"]), 0.1)  # the smallest Plotly takes
+        # 2 is Plotly's width, 0.3 its smallest head
+        style.update(arrowwidth=width, arrowsize=max(2 / width, 0.3))
+    return style
