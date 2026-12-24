@@ -1,3 +1,4 @@
+import functools
 import os
 import re
 import warnings
@@ -138,13 +139,38 @@ def _on_plotly_axes(item: dict, xref: str, yref: str) -> dict:
     return item
 
 
+def _axline_ends(axline, xaxis, yaxis) -> dict | None:
+    """The ends of an infinite line at the ranges of its axes, ``None`` if it misses them.
+
+    ``axline`` is a point and the slope, on the scale of the screen as the ranges are.
+    """
+    x, y, slope = axline
+    places = [(end, y + (end - x) * slope) for end in xaxis.range]
+    places += [(x + (end - y) / slope, end) for end in yaxis.range]
+    # A line crosses the sides of the subplot at the middle two of the four places
+    ends = np.array(sorted(places)[1:3])
+    for middle, limits in zip(ends.mean(axis=0), (xaxis.range, yaxis.range)):
+        if not min(limits) <= middle <= max(limits):
+            return None
+    (x0, x1), (y0, y1) = (
+        10**values if axis.type == "log" else values
+        for axis, values in zip((xaxis, yaxis), ends.T)
+    )
+    return dict(x0=float(x0), x1=float(x1), y0=float(y0), y1=float(y1))
+
+
 def _add_plotly_objects(fig, subplot, shapes, annotations, xaxis, yaxis) -> None:
     """Add the shapes and annotations of a subplot to its axes.
 
     Plotly places annotations on a log axis by the logarithm, but shapes by the value.
     """
     xref, yref = (axis.plotly_name.replace("axis", "") for axis in (xaxis, yaxis))
-    for shape in shapes:
+    for index, shape in enumerate(shapes):
+        if index in subplot._plotly_axlines:
+            ends = _axline_ends(subplot._plotly_axlines[index], xaxis, yaxis)
+            if ends is None:
+                continue
+            shape = {**shape, **ends}
         fig.add_shape(_on_plotly_axes(shape, xref, yref))
     for annotation in annotations:
         annotation = dict(annotation)
@@ -168,6 +194,20 @@ def _add_plotly_objects(fig, subplot, shapes, annotations, xaxis, yaxis) -> None
             fig.add_annotation(_on_plotly_axes(annotation, xref, yref))
 
 
+def _without_limits_off_a_log_axis(limits) -> list:
+    """Replace limits a log axis cannot have by ``None``, with a warning."""
+    kept = []
+    for limit in limits:
+        if limit is not None and limit <= 0:
+            warnings.warn(
+                f"the limit {limit} is left out: it is not on a log axis",
+                stacklevel=2,
+            )
+            limit = None
+        kept.append(limit)
+    return kept
+
+
 def _plotly_range(limits, inverted: bool, log: bool) -> dict:
     """The range of a Plotly axis between ``limits``, ``None`` for an end set by the data.
 
@@ -176,18 +216,12 @@ def _plotly_range(limits, inverted: bool, log: bool) -> dict:
     """
     if None not in limits:
         inverted = limits[0] > limits[1]
-    ends = []
-    for limit in limits:
-        if log and limit is not None:
-            if limit <= 0:
-                warnings.warn(
-                    f"the limit {limit} is left out: it is not on a log axis",
-                    stacklevel=2,
-                )
-                limit = None
-            else:
-                limit = float(np.log10(limit))
-        ends.append(limit)
+    ends = limits
+    if log:
+        ends = [
+            None if limit is None else float(np.log10(limit))
+            for limit in _without_limits_off_a_log_axis(limits)
+        ]
     if None not in ends:
         return dict(range=ends)
     smallest, largest = reversed(ends) if inverted else ends
@@ -198,13 +232,17 @@ def _plotly_range(limits, inverted: bool, log: bool) -> dict:
     )
 
 
-def _set_plotly_ranges(uses) -> None:
+def _set_plotly_ranges(uses, drawn_limits) -> None:
     """Set the ranges of Plotly axes, one for all axes that share it.
 
     ``uses`` holds, in drawing order, a Plotly axis, a subplot drawn on it, the name of the
-    axis there (``"x"`` or ``"y"``) and the direction of the last image of that subplot. As in
+    axis there (``"x"`` or ``"y"``), the direction of the last image of that subplot and, for a
+    subplot with a sloped ``axline``, its key in the limits ``drawn_limits()`` returns. As in
     Matplotlib, a later limit replaces that of the same end, and an image turns the axis only
     while no limit is set.
+
+    An ``axline`` ends at the range, which only Plotly knows for an end set by the data: such
+    an end is taken from the canvas drawn with Matplotlib.
     """
     groups = {}
     for use in uses:
@@ -212,14 +250,32 @@ def _set_plotly_ranges(uses) -> None:
         groups.setdefault(root, []).append(use)
     for group in groups.values():
         limits, inverted, has_image = [None, None], False, False
-        for _, subplot, axis, image_inverted in group:
+        for _, subplot, axis, image_inverted, _ in group:
             if image_inverted is not None and limits == [None, None]:
                 inverted, has_image = image_inverted, True
             limits, inverted = subplot._plotly_limits(axis, limits, inverted)
-        if has_image or inverted or limits != [None, None]:
+        axline = next(((use[1], use[2], use[4]) for use in group if use[4]), None)
+        if has_image or inverted or axline or limits != [None, None]:
             for plotly_axis in {id(use[0]): use[0] for use in group}.values():
                 log = plotly_axis.type == "log"
-                plotly_axis.update(_plotly_range(limits, inverted, log))
+                ends = limits
+                if axline:
+                    ends = _without_limits_off_a_log_axis(limits) if log else limits
+                    if None in ends:
+                        subplot, axis, key = axline
+                        drawn = drawn_limits()[key][axis]
+                        if drawn is None:
+                            raise NotImplementedError(
+                                "a sloped axline on a date axis is not supported by the "
+                                "plotly backend; use the matplotlib or tikzfigure backend"
+                            )
+                        if subplot._plotext_axis_scale(axis) == "symlog":
+                            drawn = subplot._symlog_transform(drawn)
+                        ends = [
+                            float(there) if end is None else end
+                            for end, there in zip(ends, drawn, strict=True)
+                        ]
+                plotly_axis.update(_plotly_range(ends, inverted, log))
 
 
 def _set_plotly_axis(plotly_axis, subplot, axis: str) -> None:
@@ -2392,6 +2448,44 @@ class Canvas:
                 elif hasattr(self, name):
                     delattr(self, name)
 
+    def _limits_drawn_with_matplotlib(self, layers) -> dict:
+        """The limits of the x and y axis of every subplot and twin as Matplotlib draws them.
+
+        The keys are ``(row, col, is_twin)``. The limits of a date axis are ``None``: they are
+        numbers of days, which Plotly would not take for dates.
+        """
+        from matplotlib.dates import DateLocator
+
+        def limits(ax):
+            return {
+                name: None if isinstance(locator, DateLocator) else ends
+                for name, locator, ends in (
+                    ("x", ax.xaxis.get_major_locator(), ax.get_xlim()),
+                    ("y", ax.yaxis.get_major_locator(), ax.get_ylim()),
+                )
+            }
+
+        before = set(plt.get_fignums())
+        with self._keep_matplotlib_figure(), plt.rc_context(), plt.ioff():
+            try:
+                self.plot_matplotlib(layers=layers, usetex=False)
+                axes = {
+                    (*key, False): self._matplotlib_axes[key]
+                    for key in self._subplot_dict
+                }
+                for key, twin in self._matplotlib_twin_axes.items():
+                    axes[(*key, True)] = twin
+                return {key: limits(ax) for key, ax in axes.items()}
+            except Exception as error:
+                raise ValueError(
+                    "the plotly backend finds the limits of a subplot with a sloped axline "
+                    "with Matplotlib, which cannot draw this canvas; set both limits of "
+                    "both axes"
+                ) from error
+            finally:
+                for number in set(plt.get_fignums()) - before:
+                    plt.close(number)
+
     def _save(self, filename, layers, backend, include_plotlyjs) -> None:
         """Save one file, with all layers if ``layers`` is ``None``."""
         if backend != "matplotlib":
@@ -3122,6 +3216,7 @@ class Canvas:
         legend_names = set()
         barmode_hints = []
         axis_uses = []  # see _set_plotly_ranges
+        objects = []  # the arguments of _add_plotly_objects
         for (row, col), line_plot in self._subplot_dict.items():
             twin_subplot = self._twinx_subplots.get((row, col))
             originals = [line_plot]
@@ -3175,26 +3270,29 @@ class Canvas:
                 _set_plotly_axis(twin_yaxis, twin_subplot, "y")
                 if twin_subplot._is_axis_hidden():
                     twin_yaxis.visible = False
-                _add_plotly_objects(
-                    fig,
-                    twin_subplot,
-                    twin_shapes,
-                    twin_annotations,
-                    axes.xaxis,
-                    twin_yaxis,
+                objects.append(
+                    (
+                        twin_subplot,
+                        twin_shapes,
+                        twin_annotations,
+                        axes.xaxis,
+                        twin_yaxis,
+                    )
                 )
 
             _set_plotly_axis(axes.xaxis, line_plot, "x")
             drawn = [(line_plot, axes.yaxis)]
             if twin_subplot is not None:
                 drawn.append((twin_subplot, twin_yaxis))
+            has_axline = False
             for original, (plot, yaxis) in zip(originals, drawn, strict=True):
+                key = None
+                if plot._plotly_axlines:
+                    key, has_axline = (row, col, plot is twin_subplot), True
                 for name, plotly_axis in (("x", axes.xaxis), ("y", yaxis)):
                     image_inverted = plot._plotly_image_inverted[name]
-                    axis_uses.append((plotly_axis, original, name, image_inverted))
-            _add_plotly_objects(
-                fig, line_plot, shapes, annotations, axes.xaxis, axes.yaxis
-            )
+                    axis_uses.append((plotly_axis, original, name, image_inverted, key))
+            objects.append((line_plot, shapes, annotations, axes.xaxis, axes.yaxis))
 
             if line_plot._is_axis_hidden():
                 axes.xaxis.visible = axes.yaxis.visible = False
@@ -3204,8 +3302,16 @@ class Canvas:
                 axes.yaxis.scaleanchor = xref
             elif isinstance(line_plot._aspect, (int, float)):
                 axes.yaxis.update(scaleanchor=xref, scaleratio=float(line_plot._aspect))
+            if has_axline and axes.yaxis.scaleanchor:
+                # Plotly would widen a range beyond the ends of the line
+                axes.xaxis.constrain = axes.yaxis.constrain = "domain"
 
-        _set_plotly_ranges(axis_uses)
+        _set_plotly_ranges(
+            axis_uses,
+            functools.cache(lambda: self._limits_drawn_with_matplotlib(layers)),
+        )
+        for arguments in objects:  # an axline ends at the ranges
+            _add_plotly_objects(fig, *arguments)
 
         # Update layout settings: tight margins, with room for the axis titles. A title needs a
         # standoff from its tick labels: with automargin (web figures) and no standoff, Plotly

@@ -38,7 +38,9 @@ DRAWN = {
         name: (draw, ("domain", "") if domain == "x" else ("", "domain"))
         for name, (draw, domain) in SPANS.items()
     },
-    "axline": (lambda ax: ax.axline((0, 0), slope=1), ("domain", "")),
+    "axline": (lambda ax: ax.axline((0, 0), slope=1), ("", "")),
+    "axline level": (lambda ax: ax.axline((0, 1), slope=0), ("domain", "")),
+    "axline upright": (lambda ax: ax.axline((1, 0), (1, 1)), ("", "domain")),
     "hlines": (lambda ax: ax.hlines([0.2, 0.5], 0, 1), ("", "")),
     "vlines": (lambda ax: ax.vlines([0.2, 0.5], 0, 1), ("", "")),
     "eventplot": (lambda ax: ax.eventplot([0.2, 0.5]), ("", "")),
