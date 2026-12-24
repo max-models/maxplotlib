@@ -1,6 +1,7 @@
 """Shapes and annotations of the Plotly backend lie on the axes of their own subplot."""
 
 import json
+import re
 
 import matplotlib
 
@@ -261,3 +262,120 @@ def test_web_figures_keep_the_references():
     ]
     (arrow,) = layout["annotations"]
     assert [arrow[key] for key in ("xref", "yref", "axref", "ayref")] == [x, y] * 2
+
+
+# --- patches ----------------------------------------------------------------------
+
+PATCHES = {
+    "circle": lambda: mpatches.Circle((5, 6), 2),
+    "ellipse": lambda: mpatches.Ellipse((5, 6), 4, 1),
+    "turned ellipse": lambda: mpatches.Ellipse((5, 6), 4, 1, angle=30),
+    "rectangle": lambda: mpatches.Rectangle((5, 6), 4, -1),
+    "turned rectangle": lambda: mpatches.Rectangle((5, 6), 4, 1, angle=30),
+    "polygon": lambda: mpatches.Polygon([(1, 2), (4, 3), (2, 7)]),
+}
+
+
+def _corners(shape):
+    """The corners of a drawn shape, which must be made of straight lines."""
+    if shape.type == "rect":
+        x0, y0, x1, y1 = shape.x0, shape.y0, shape.x1, shape.y1
+        return np.array([(x0, y0), (x1, y0), (x1, y1), (x0, y1)])
+    assert re.fullmatch(r"M [^A-Z]+( L [^A-Z]+)* Z", shape.path)
+    points = re.findall(r"[ML] (\S+),(\S+)", shape.path)
+    return np.array(points, dtype=float)
+
+
+def _area(points):
+    x, y = np.transpose(points)
+    return abs(x @ np.roll(y, 1) - y @ np.roll(x, 1)) / 2
+
+
+def _matplotlib_outline(patch):
+    """Matplotlib's outline with its curves split into short lines."""
+    path = patch.get_path().transformed(patch.get_patch_transform())
+    scaled = path.transformed(matplotlib.transforms.Affine2D().scale(1000))
+    (outline,) = scaled.to_polygons()
+    return outline[:-1] / 1000
+
+
+@pytest.mark.parametrize("name", PATCHES)
+def test_patches_have_the_outline_of_matplotlib(name):
+    canvas, ax = Canvas.subplots()
+    ax.add_patch(PATCHES[name]())
+
+    (shape,) = canvas.get_plotly_fig().layout.shapes
+    corners, expected = _corners(shape), _matplotlib_outline(PATCHES[name]())
+    for bound in (np.min, np.max):
+        np.testing.assert_allclose(
+            bound(corners, axis=0), bound(expected, axis=0), rtol=1e-3
+        )
+    assert _area(corners) == pytest.approx(_area(expected), rel=1e-3)
+    if name in ("circle", "ellipse", "turned ellipse"):
+        path = matplotlib.path.Path(expected)
+        offsets = corners - [5, 6]
+        assert path.contains_points([5, 6] + 0.99 * offsets).all()
+        assert not path.contains_points([5, 6] + 1.01 * offsets).any()
+
+
+@pytest.mark.parametrize("scale", ["linear", "log", "symlog"])
+def test_circles_follow_the_scale_shift_and_factor_of_the_subplot(scale):
+    canvas = Canvas()
+    ax = canvas.add_subplot(xshift=3, xscale=2, yshift=-1, yscale=10)
+    ax.set_xscale(scale)
+    ax.set_yscale(scale)
+    ax.add_patch(mpatches.Circle((5, 6), 2), hover="disk")
+
+    fig = canvas.get_plotly_fig()
+    (shape,) = fig.layout.shapes
+    corners = _corners(shape)
+    (area,) = [trace for trace in fig.data if trace.hovertext == "disk"]
+    np.testing.assert_allclose(np.transpose([area.x, area.y])[:-1], corners)
+    if scale == "symlog":
+        corners = np.sign(corners) * (10 ** np.abs(corners) - 1)
+    x, y = corners[:, 0] / 2 - 3, corners[:, 1] / 10 + 1
+    np.testing.assert_allclose(np.hypot(x - 5, y - 6), 2)
+
+
+def test_a_circle_without_a_radius_is_a_point():
+    canvas, ax = Canvas.subplots()
+    ax.add_patch(mpatches.Circle((5, 6), 0))
+
+    (shape,) = canvas.get_plotly_fig().layout.shapes
+    np.testing.assert_allclose(_corners(shape), np.broadcast_to([5, 6], (128, 2)))
+
+
+def test_a_polygon_without_corners_draws_nothing():
+    canvas, ax = Canvas.subplots()
+    ax.add_patch(mpatches.Polygon(np.empty((0, 2))))
+
+    assert not canvas.get_plotly_fig().layout.shapes
+
+
+@pytest.mark.parametrize(
+    "patch",
+    [
+        lambda **kw: mpatches.Arc((5, 6), 4, 1, theta2=90, **kw),
+        lambda **kw: mpatches.Wedge((5, 6), 2, 0, 90, **kw),
+        lambda **kw: mpatches.FancyBboxPatch((5, 6), 2, 1, **kw),
+    ],
+    ids=["Arc", "Wedge", "FancyBboxPatch"],
+)
+def test_patches_plotly_cannot_draw_are_refused(patch):
+    canvas, ax = Canvas.subplots()
+    ax.plot([0, 1], [0, 1])
+    ax.add_patch(patch(label="patch"))
+    ax.set_legend(True)
+
+    with pytest.raises(NotImplementedError, match=type(patch()).__name__):
+        canvas.get_plotly_fig()
+    fig = canvas.plot_plotly(show=False, allow_unsupported=True)
+    assert len(fig.data) == 1 and not fig.layout.shapes
+
+
+def test_no_shape_has_a_path_command_plotly_does_not_know():
+    for draw, _ in DRAWN.values():
+        canvas, ax = Canvas.subplots()
+        draw(ax)
+        for shape in canvas.get_plotly_fig().layout.shapes:
+            assert not set(re.findall("[A-Z]", shape.path or "")) - {*"MLHVQCTSZ"}

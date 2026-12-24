@@ -500,22 +500,8 @@ def test_plotly_rotated_ellipse_uses_sampled_polygon():
 
     shape = fig.layout.shapes[0]
     assert shape.type == "path"
-    assert "A" not in shape.path  # sampled polygon, not an SVG arc
     overlay = next(trace for trace in fig.data if trace.hovertext == "tilted")
     assert overlay.meta == "ellipse-1"
-
-
-def test_plotly_axis_aligned_ellipse_still_uses_arc_path():
-    import matplotlib.patches as mpatches
-
-    from maxplotlib import Canvas
-
-    canvas, axis = Canvas.subplots()
-    axis.add_patch(mpatches.Ellipse((1, 1), width=2, height=1, facecolor="orange"))
-
-    fig = canvas.render(backend="plotly")
-
-    assert "A" in fig.layout.shapes[0].path
 
 
 def test_plotly_shape_primitives_get_legend_entries_when_labeled():
