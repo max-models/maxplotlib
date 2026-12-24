@@ -264,6 +264,11 @@ def _set_plotly_ranges(uses, drawn_limits) -> None:
                     if None in ends:
                         subplot, axis, key = axline
                         drawn = drawn_limits()[key][axis]
+                        if drawn is None:
+                            raise NotImplementedError(
+                                "a sloped axline on a date axis is not supported by the "
+                                "plotly backend; use the matplotlib or tikzfigure backend"
+                            )
                         if subplot._plotext_axis_scale(axis) == "symlog":
                             drawn = subplot._symlog_transform(drawn)
                         ends = [
@@ -2446,18 +2451,19 @@ class Canvas:
     def _limits_drawn_with_matplotlib(self, layers) -> dict:
         """The limits of the x and y axis of every subplot and twin as Matplotlib draws them.
 
-        The keys are ``(row, col, is_twin)``.
+        The keys are ``(row, col, is_twin)``. The limits of a date axis are ``None``: they are
+        numbers of days, which Plotly would not take for dates.
         """
         from matplotlib.dates import DateLocator
 
         def limits(ax):
-            for axis in (ax.xaxis, ax.yaxis):
-                if isinstance(axis.get_major_locator(), DateLocator):
-                    raise NotImplementedError(
-                        "a sloped axline on a date axis is not supported by the plotly "
-                        "backend; use the matplotlib or tikzfigure backend"
-                    )
-            return {"x": ax.get_xlim(), "y": ax.get_ylim()}
+            return {
+                name: None if isinstance(locator, DateLocator) else ends
+                for name, locator, ends in (
+                    ("x", ax.xaxis.get_major_locator(), ax.get_xlim()),
+                    ("y", ax.yaxis.get_major_locator(), ax.get_ylim()),
+                )
+            }
 
         before = set(plt.get_fignums())
         with self._keep_matplotlib_figure(), plt.rc_context(), plt.ioff():
@@ -2470,8 +2476,6 @@ class Canvas:
                 for key, twin in self._matplotlib_twin_axes.items():
                     axes[(*key, True)] = twin
                 return {key: limits(ax) for key, ax in axes.items()}
-            except NotImplementedError:
-                raise
             except Exception as error:
                 raise ValueError(
                     "the plotly backend finds the limits of a subplot with a sloped axline "

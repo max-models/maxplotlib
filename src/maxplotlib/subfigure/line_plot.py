@@ -3867,9 +3867,19 @@ class LinePlot:
                 kwargs = line["kwargs"]
                 shape = self._plotly_axline(line, len(shapes))
                 if shape is not None:
-                    shapes.append(
-                        dict(type="line", line=line_style(kwargs, "black"), **shape)
-                    )
+                    style = line_style(kwargs, "black")
+                    shapes.append(dict(type="line", line=style, **shape))
+                    if kwargs.get("label") and self._legend:  # as for axhline
+                        traces.append(
+                            go.Scatter(
+                                x=[None],
+                                y=[None],
+                                mode="lines",
+                                name=kwargs["label"],
+                                line=style,
+                                showlegend=True,
+                            )
+                        )
             elif plot_type in ("text", "annotate"):
                 kwargs = line["kwargs"]
                 # Matplotlib's ha/va anchor the text block to the (x, y)

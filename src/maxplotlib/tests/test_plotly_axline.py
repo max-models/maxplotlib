@@ -288,6 +288,17 @@ def test_equal_scales_keep_the_range_at_the_ends_of_the_line(equal):
     assert (layout.xaxis.constrain, layout.yaxis.constrain) == ("domain", "domain")
 
 
+@pytest.mark.parametrize("slope", [0, 1])
+def test_a_labelled_line_is_in_the_legend(slope):
+    canvas, ax = Canvas.subplots()
+    ax.axline((0, 0), slope=slope, color="red", label="line")
+    ax.axline((0, 1), slope=slope)
+    ax.set_legend(True)
+
+    (trace,) = canvas.get_plotly_fig().data
+    assert (trace.name, trace.line.color, trace.showlegend) == ("line", "red", True)
+
+
 def test_drawing_leaves_no_matplotlib_figure():
     canvas, ax = Canvas.subplots()
     ax.axline((0, 0), slope=1)
@@ -318,6 +329,17 @@ def test_a_sloped_line_on_a_date_axis_is_refused():
 
     with pytest.raises(NotImplementedError, match="date axis"):
         canvas.get_plotly_fig()
+
+
+def test_dates_in_another_cell_do_not_matter():
+    canvas, (first, second) = Canvas.subplots(ncols=2)
+    first.plot([0, 1], [0, 1])
+    first.axline((0, 0), slope=1)
+    second.plot([datetime.date(2026, 1, 1), datetime.date(2026, 1, 2)], [0, 2])
+
+    layout = canvas.get_plotly_fig().layout
+    assert layout.shapes[0].x0 == layout.xaxis.range[0]
+    assert layout.xaxis2.range is None
 
 
 def test_a_line_over_categories():
