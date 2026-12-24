@@ -10,6 +10,7 @@ from matplotlib.colors import is_color_like
 from matplotlib.figure import Figure
 from matplotlib.transforms import Affine2D
 
+from maxplotlib.subfigure.areas import joined, polygons, regions_between
 from maxplotlib.subfigure.histogram import Histogram, hist_data
 from maxplotlib.subfigure.moved_data import (
     Move,
@@ -23,7 +24,6 @@ from maxplotlib.subfigure.plotly_styles import (
     area_style,
     arrow_style,
     bar_style,
-    closed,
     dataset_style,
     font_style,
     is_one_color,
@@ -48,6 +48,7 @@ from maxplotlib.utils.plot_format import (
 # Keyword arguments that every drawing method accepts and that are handled by
 # maxplotlib itself rather than being forwarded to a backend drawing call.
 _NEUTRAL_KWARGS = ("hover", "meta")
+_FACE_COLORS = ("color", "facecolor", "facecolors")
 
 
 def _mpl_mappable_kwargs(line):
@@ -2421,7 +2422,8 @@ class LinePlot:
         seen = np.concatenate([np.ravel(values).astype(float), np.ravel(ends)])
         seen = seen[seen > 0]
         lowest = seen.min() / 10 if seen.size else 1
-        return np.where(base > 0, base, lowest)[()]
+        # A missing value stays a gap
+        return np.where((base > 0) | np.isnan(base), base, lowest)[()]
 
     def _plotly_histogram(self, histogram, kwargs):
         """The traces of ``hist``, one per dataset."""
@@ -2511,6 +2513,45 @@ class LinePlot:
             return [bars(index, each) for index, each in datasets]
         # Matplotlib draws the outline of the first dataset on top
         return [outline(index, each) for index, each in reversed(datasets)]
+
+    def _plotly_areas(self, line):
+        """The traces of ``fill_between``, ``fill_betweenx`` or ``fill``."""
+        kwargs = line["kwargs"]
+        label = kwargs.get("label")
+        if line["plot_type"] == "fill":
+            areas, alpha = [], kwargs.get("alpha")
+            has_color = any(kwargs.get(name) is not None for name in _FACE_COLORS)
+            for x, y, color in polygons(line):
+                style = kwargs if has_color else {**kwargs, "facecolor": color}
+                areas.append((x, y, area_style(style)))
+        else:
+            regions, alpha = regions_between(line), kwargs.get("alpha", 0.3)
+            styles = [area_style(kwargs, index) for index in range(len(regions))]
+            if all(style == styles[0] for style in styles) and regions:
+                # One trace, as Plotly would give each one a color of its own
+                regions, styles = [joined(regions)], styles[:1]
+            areas = [(*r, style) for r, style in zip(regions, styles, strict=True)]
+
+        def place(values, axis):
+            if not isinstance(values, np.ndarray):  # dates or names
+                return values
+            return self._place(self._plotly_base(axis, values, values), axis)
+
+        return [
+            go.Scatter(
+                x=place(x, "x"),
+                y=place(y, "y"),
+                mode="lines",
+                fill="toself",
+                fillcolor=face,
+                line=outline,
+                opacity=alpha,
+                name=label or "",
+                legendgroup=label or None,
+                showlegend=bool(label) and bool(self._legend) and index == 0,
+            )
+            for index, (x, y, (face, outline)) in enumerate(areas)
+        ]
 
     def _own_plotly_limits(self, axis, limits=(None, None), inverted=False):
         """The values at the left and right (bottom and top) end of a Plotly axis.
@@ -3668,83 +3709,12 @@ class LinePlot:
                                 font=dict(size=8, color="white"),
                             )
                         )
-            elif plot_type == "fill_between":
-                kwargs = line["kwargs"]
-                x = tx(line["x"])
-                if np.isscalar(line["y1"]):
-                    y1 = np.full_like(
-                        np.asarray(x, dtype=float), float(tys(line["y1"]))
-                    )
-                else:
-                    y1 = ty(line["y1"])
-                if np.isscalar(line["y2"]):
-                    y2 = np.full_like(
-                        np.asarray(x, dtype=float), float(tys(line["y2"]))
-                    )
-                else:
-                    y2 = ty(line["y2"])
-
-                face, outline = area_style(kwargs)
-                alpha = kwargs.get("alpha", 0.3)
-                fill_trace = go.Scatter(
-                    x=closed(np.concatenate([x, x[::-1]]), outline),
-                    y=closed(np.concatenate([y1, y2[::-1]]), outline),
-                    mode="lines",
-                    fill="toself",
-                    fillcolor=face,
-                    opacity=alpha,
-                    line=outline,
-                    name=kwargs.get("label", ""),
-                    showlegend=bool(kwargs.get("label")) and bool(self._legend),
-                )
-                traces.append(fill_trace)
-            elif plot_type == "fill_betweenx":
-                kwargs = line["kwargs"]
-                y = ty(line["y"])
-                x1 = line["x1"]
-                x2 = line["x2"]
-                if np.isscalar(x1):
-                    x1 = np.full_like(y, float(txs(x1)), dtype=float)
-                else:
-                    x1 = tx(x1)
-                if np.isscalar(x2):
-                    x2 = np.full_like(y, float(txs(x2)), dtype=float)
-                else:
-                    x2 = tx(x2)
-                face, outline = area_style(kwargs)
-                traces.append(
-                    go.Scatter(
-                        x=closed(np.concatenate([x1, x2[::-1]]), outline),
-                        y=closed(np.concatenate([y, y[::-1]]), outline),
-                        mode="lines",
-                        fill="toself",
-                        fillcolor=face,
-                        opacity=kwargs.get("alpha", 0.3),
-                        line=outline,
-                        name=kwargs.get("label", ""),
-                        showlegend=bool(kwargs.get("label")) and bool(self._legend),
-                    )
-                )
-            elif plot_type == "fill":
-                kwargs = line["kwargs"]
-                polygon_args = line["args"]
-                for index in range(0, len(polygon_args), 2):
-                    face, outline = area_style(kwargs)
-                    traces.append(
-                        go.Scatter(
-                            x=closed(tx(polygon_args[index]), outline),
-                            y=closed(ty(polygon_args[index + 1]), outline),
-                            mode="lines",
-                            fill="toself",
-                            fillcolor=face,
-                            opacity=kwargs.get("alpha", None),
-                            line=outline,
-                            name=kwargs.get("label", ""),
-                            showlegend=bool(kwargs.get("label"))
-                            and bool(self._legend)
-                            and index == 0,
-                        )
-                    )
+            elif plot_type in ("fill_between", "fill_betweenx", "fill"):
+                try:
+                    traces.extend(self._plotly_areas(line))
+                except NotImplementedError:
+                    if not allow_unsupported:
+                        raise
             elif plot_type == "errorbar":
                 kwargs = line["kwargs"]
                 x_vals = tx(line["x"])

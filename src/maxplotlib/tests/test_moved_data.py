@@ -93,6 +93,13 @@ CASES = {
     "fill_between": (lambda ax: ax.fill_between(X, Y), XY),
     "fill_between arrays": (lambda ax: ax.fill_between(X, Y, Y / 2), XY),
     "fill_betweenx": (lambda ax: ax.fill_betweenx(X, Y, 1), XY),
+    "fill_between in parts": (
+        lambda ax: ax.fill_between(
+            X, Y, 2, where=Y > 2, interpolate=True, step=None, edgecolor="black"
+        ),
+        XY,
+    ),
+    "fill_between with steps": (lambda ax: ax.fill_between(X, Y, step="mid"), XY),
     "fill": (lambda ax: ax.fill([1, 5, 3], [1, 2, 5]), XY),
     "hlines": (lambda ax: ax.hlines([1, 2], 1, [3, 5]), XY),
     "vlines": (lambda ax: ax.vlines([1, 2], [0, 1], 5), XY),
