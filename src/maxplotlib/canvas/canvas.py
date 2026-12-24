@@ -198,32 +198,32 @@ def _plotly_range(limits, inverted: bool, log: bool) -> dict:
     )
 
 
-def _share_plotly_ranges(fig) -> None:
-    """Give axes that share their range the one set last, as in Matplotlib.
+def _set_plotly_ranges(uses) -> None:
+    """Set the ranges of Plotly axes, one for all axes that share it.
 
-    Plotly takes the range of the first axis, also when only another one has limits.
+    ``uses`` holds, in drawing order, a Plotly axis, a subplot drawn on it, the name of the
+    axis there (``"x"`` or ``"y"``) and the direction of the last image of that subplot. As in
+    Matplotlib, a later limit replaces that of the same end, and an image turns the axis only
+    while no limit is set.
     """
     groups = {}
-    for axis in (*fig.select_xaxes(), *fig.select_yaxes()):
-        root = axis.matches or axis.plotly_name.replace("axis", "")
-        groups.setdefault(root, []).append(axis)
-    for axes in groups.values():
-        ranges = [
-            dict(
-                range=axis.range,
-                autorange=axis.autorange,
-                autorangeoptions=axis.autorangeoptions,
-            )
-            for axis in axes
-            if axis.range is not None or axis.autorange is not None
-        ]
-        if ranges:
-            for axis in axes:
-                axis.update(ranges[-1])
+    for use in uses:
+        root = use[0].matches or use[0].plotly_name.replace("axis", "")
+        groups.setdefault(root, []).append(use)
+    for group in groups.values():
+        limits, inverted, has_image = [None, None], False, False
+        for _, subplot, axis, image_inverted in group:
+            if image_inverted is not None and limits == [None, None]:
+                inverted, has_image = image_inverted, True
+            limits, inverted = subplot._plotly_limits(axis, limits, inverted)
+        if has_image or inverted or limits != [None, None]:
+            for plotly_axis in {id(use[0]): use[0] for use in group}.values():
+                log = plotly_axis.type == "log"
+                plotly_axis.update(_plotly_range(limits, inverted, log))
 
 
 def _set_plotly_axis(plotly_axis, subplot, axis: str) -> None:
-    """Give a Plotly axis the label, scale, limits and ticks a subplot has for it."""
+    """Give a Plotly axis the label, scale and ticks a subplot has for it."""
 
     def setting(name):
         return getattr(subplot, name.replace("?", axis, 1))
@@ -234,13 +234,6 @@ def _set_plotly_axis(plotly_axis, subplot, axis: str) -> None:
     )
     if log:
         plotly_axis.type = "log"
-
-    limits, inverted = subplot._plotly_limits(axis)
-    image_inverted = subplot._plotly_image_inverted[axis]
-    if image_inverted:
-        inverted = not inverted
-    if inverted or image_inverted is not None or limits != [None, None]:
-        plotly_axis.update(_plotly_range(limits, inverted, log))
 
     # Custom ticks (positions + optional labels)
     ticks, labels = setting("_?ticks"), setting("_?ticklabels")
@@ -3128,9 +3121,12 @@ class Canvas:
         # Plot each subplot and propagate axis labels/scale
         legend_names = set()
         barmode_hints = []
+        axis_uses = []  # see _set_plotly_ranges
         for (row, col), line_plot in self._subplot_dict.items():
             twin_subplot = self._twinx_subplots.get((row, col))
+            originals = [line_plot]
             if twin_subplot is not None:
+                originals.append(twin_subplot)
                 line_plot, twin_subplot = line_plot._plotly_with_twin(twin_subplot)
             traces, shapes, annotations = line_plot.plot_plotly(
                 layers=layers, allow_unsupported=allow_unsupported
@@ -3187,11 +3183,15 @@ class Canvas:
                     axes.xaxis,
                     twin_yaxis,
                 )
-                twin_image = twin_subplot._plotly_image_inverted["x"]
-                if twin_image is not None:
-                    line_plot._plotly_image_inverted["x"] = twin_image
 
             _set_plotly_axis(axes.xaxis, line_plot, "x")
+            drawn = [(line_plot, axes.yaxis)]
+            if twin_subplot is not None:
+                drawn.append((twin_subplot, twin_yaxis))
+            for original, (plot, yaxis) in zip(originals, drawn, strict=True):
+                for name, plotly_axis in (("x", axes.xaxis), ("y", yaxis)):
+                    image_inverted = plot._plotly_image_inverted[name]
+                    axis_uses.append((plotly_axis, original, name, image_inverted))
             _add_plotly_objects(
                 fig, line_plot, shapes, annotations, axes.xaxis, axes.yaxis
             )
@@ -3205,7 +3205,7 @@ class Canvas:
             elif isinstance(line_plot._aspect, (int, float)):
                 axes.yaxis.update(scaleanchor=xref, scaleratio=float(line_plot._aspect))
 
-        _share_plotly_ranges(fig)
+        _set_plotly_ranges(axis_uses)
 
         # Update layout settings: tight margins, with room for the axis titles. A title needs a
         # standoff from its tick labels: with automargin (web figures) and no standoff, Plotly
