@@ -196,6 +196,7 @@ COLORS = [
     {"color": "red", "alpha": 0.5},
     {"alpha": 0.5},
     {"color": "red", "ec": "blue", "fc": "green"},
+    {"color": "red", "edgecolor": "blue", "facecolor": "green"},
 ]
 
 
