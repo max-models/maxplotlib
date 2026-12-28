@@ -171,17 +171,25 @@ def _title_text(layout: dict) -> str | None:
 
 
 def _single_precision(value: Any) -> Any:
-    """``value`` with its double-precision arrays in single precision.
+    """``value`` with its double-precision arrays in single precision, where that is enough.
 
     Plotly writes NumPy arrays as typed arrays, ``{"dtype": "f8", "bdata": ...}``; a figure on a
-    page needs no more than the seven digits of single precision, and its file is half as large.
+    page rarely needs more than the seven digits of single precision, and its file is half as
+    large. An array that spans little around a large value does, such as the cell edges deep in a
+    zoom: it stays as it is when rounding moves a value by more than a millionth of its span.
     """
     if isinstance(value, dict):
         if value.get("dtype") == "f8" and isinstance(value.get("bdata"), str):
             import numpy as np
 
             data = np.frombuffer(base64.b64decode(value["bdata"]), dtype="<f8")
-            single = data.astype("<f4")
+            with np.errstate(over="ignore"):
+                single = data.astype("<f4")
+            finite = np.isfinite(data)
+            if finite.any():
+                error = np.abs(single[finite] - data[finite]).max()
+                if error > 1e-6 * np.ptp(data[finite]):
+                    return value
             return {
                 **value,
                 "dtype": "f4",
@@ -232,8 +240,8 @@ def web_figure(
     -------
     dict
         ``data``, ``layout`` and ``frames`` (when the figure has frames) of the web figure. The
-        arrays of the traces are in single precision: seven digits are plenty on a page, and
-        the file is half as large.
+        arrays of the traces are in single precision, which halves the file, except where seven
+        digits cannot tell their values apart (e.g. the cell edges deep in a zoom).
 
     Examples
     --------
