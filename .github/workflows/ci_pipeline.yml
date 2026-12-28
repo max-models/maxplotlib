@@ -33,9 +33,30 @@ jobs:
         run: uv sync --extra dev
 
       - name: Run tests
+        run: uv run pytest -n 4 --dist worksteal --durations 10 --cov --cov-report=term .
+
+  tutorials:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@v7
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Install LaTeX
         run: |
-          uv run coverage run -m pytest .
-          uv run coverage report --sort=cover
+          # pdflatex with pgfplots: the tikzfigure backend, its tests and tutorials
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            texlive-latex-base texlive-latex-extra texlive-pictures \
+            texlive-fonts-recommended lmodern
+
+      - name: Install python dependencies
+        run: uv sync --extra dev
 
       - name: Test tutorials
         run: |
@@ -45,7 +66,7 @@ jobs:
   # The one check that a PR into devel requires: it fails unless every job above passed.
   tests-ok:
     if: always()
-    needs: [test]
+    needs: [test, tutorials]
     runs-on: ubuntu-latest
     permissions: {}
     steps:

@@ -47,9 +47,7 @@ def _scale(fig):
 
 
 @pytest.mark.parametrize("method", DRAW)
-@pytest.mark.parametrize(
-    "cmap", [None, "coolwarm", "RdBu_r", plt.get_cmap("magma")], ids=str
-)
+@pytest.mark.parametrize("cmap", [None, "coolwarm", "RdBu_r", plt.get_cmap("magma")])
 def test_colors_at_both_ends_are_those_of_matplotlib(method, cmap):
     canvas, _ = _canvas(method, **({} if cmap is None else {"cmap": cmap}))
 
