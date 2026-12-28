@@ -209,6 +209,20 @@ def test_a_figure_without_caption_has_none():
     assert getattr(figure, "caption", None) is None
 
 
+def test_an_array_that_spans_little_around_a_large_value_stays_double():
+    import base64
+
+    # the cell edges of a level deep in a zoom: in single precision they are all the same
+    edges = 0.7436438 + np.linspace(0.0, 1e-9, 321)
+    z = np.random.default_rng(0).uniform(size=(2, 320))
+    z[0, 0] = np.nan
+    trace = web_figure(go.Figure(go.Heatmap(x=edges, z=z)))["data"][0]
+    assert trace["x"]["dtype"] == "f8"
+    assert trace["z"]["dtype"] == "f4"
+    kept = np.frombuffer(base64.b64decode(trace["x"]["bdata"]), dtype="<f8")
+    np.testing.assert_array_equal(kept, edges)
+
+
 def test_the_arrays_of_a_web_figure_are_single_precision():
     import base64
 
