@@ -23,6 +23,8 @@ dependencies = [
 [project.optional-dependencies]
 test = [
     "pytest",
+    "pytest-cov",
+    "pytest-xdist",
     "coverage",
     "xarray",
 ]

@@ -54,7 +54,7 @@ def test_each_marker_has_a_symbol_of_its_own(method):
 
 
 @pytest.mark.parametrize("method", METHODS)
-@pytest.mark.parametrize("marker", NOT_IN_PLOTLY, ids=str)
+@pytest.mark.parametrize("marker", NOT_IN_PLOTLY)
 def test_other_markers_are_refused(method, marker):
     canvas = _canvas(method, marker=marker)
     canvas.subplot(0, 0).plot([1, 2], [2, 1])
